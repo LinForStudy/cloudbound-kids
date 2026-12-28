@@ -1,0 +1,774 @@
+// 主循环：输入 → 飞行运动学 → 碰撞/托底 → 世界更新 → 相机 → 渲染；含 FPS 统计与资源清理。
+import * as THREE from 'three';
+import {
+  ACCESSORIES,
+  AvatarConfig,
+  COMPANIONS,
+  CONFIG,
+  ControlState,
+  CraftMode,
+  DEFAULT_AVATAR,
+  HEADGEARS,
+  LIVERIES,
+  LandmarkHintView,
+  LookDelta,
+  Livery,
+  SKY_THEMES,
+  Settings,
+  SkyThemeId,
+  SkyThemeSpec,
+  ViewMode,
+  clamp,
+  damp,
+  wrapAngle,
+} from './types';
+import { ChunkManager } from './chunks';
+import { CloudField, Collectibles, Landmarks, RingKind, Vegetation } from './landmarks';
+import { Aircraft } from './aircraft';
+import { CompanionPet } from './companion';
+import { FlightController, InputAction, InputController } from './controller';
+import { CameraRig } from './cameraRig';
+import { AudioManager } from './audio';
+import { ParticlePool } from './particles';
+import { SITES, getTerrainHeight } from './noise';
+import { HudOverlay } from '../ui/HudOverlay';
+
+const SETTINGS_KEY = 'cloudbound-kids-settings-v1';
+
+function loadSettings(): Settings {
+  const def: Settings = {
+    craftMode: 'hero',
+    skyTheme: 'day',
+    livery: LIVERIES[0].id,
+    avatar: { ...DEFAULT_AVATAR },
+    soundOn: true,
+    mouseMode: 'drag',
+    sensitivity: CONFIG.defaultSensitivity,
+  };
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return def;
+    const s = JSON.parse(raw) as Partial<Settings>;
+    const av: Partial<AvatarConfig> = s.avatar ?? {};
+    const photo = typeof av.photoDataUrl === 'string' && av.photoDataUrl.startsWith('data:image/') ? av.photoDataUrl : null;
+    const avatar: AvatarConfig = {
+      accessory: ACCESSORIES.some((a) => a.id === av.accessory) ? av.accessory! : def.avatar.accessory,
+      headgear: HEADGEARS.some((h) => h.id === av.headgear) ? av.headgear! : def.avatar.headgear,
+      companion: COMPANIONS.some((c) => c.id === av.companion) ? av.companion! : def.avatar.companion,
+      skin: typeof av.skin === 'number' && Number.isFinite(av.skin) ? av.skin : def.avatar.skin,
+      suit: typeof av.suit === 'number' && Number.isFinite(av.suit) ? av.suit : def.avatar.suit,
+      accent: typeof av.accent === 'number' && Number.isFinite(av.accent) ? av.accent : def.avatar.accent,
+      trailId: LIVERIES.some((l) => l.id === av.trailId) ? av.trailId! : def.avatar.trailId,
+      photoDataUrl: photo,
+      photoTarget: av.photoTarget === 'badge' ? 'badge' : 'face',
+    };
+    return {
+      craftMode: s.craftMode === 'plane' ? 'plane' : 'hero',
+      skyTheme: SKY_THEMES.some((t) => t.id === s.skyTheme) ? (s.skyTheme as SkyThemeId) : def.skyTheme,
+      livery: LIVERIES.some((l) => l.id === s.livery) ? (s.livery as string) : def.livery,
+      avatar,
+      soundOn: typeof s.soundOn === 'boolean' ? s.soundOn : def.soundOn,
+      mouseMode: s.mouseMode === 'lock' ? 'lock' : 'drag',
+      sensitivity: typeof s.sensitivity === 'number' ? clamp(s.sensitivity, 0.0008, 0.005) : def.sensitivity,
+    };
+  } catch {
+    return def;
+  }
+}
+
+const SKY_VERT = /* glsl */ `
+varying vec3 vDir;
+void main() {
+  vDir = normalize(position);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+
+const SKY_FRAG = /* glsl */ `
+uniform vec3 uTop;
+uniform vec3 uHorizon;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform float uNight;
+uniform float uTime;
+varying vec3 vDir;
+
+float hash3(vec3 p) {
+  p = fract(p * 0.3183099 + 0.1);
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+
+void main() {
+  vec3 dir = normalize(vDir);
+  float h = clamp(dir.y * 1.4 + 0.04, 0.0, 1.0);
+  vec3 col = mix(uHorizon, uTop, pow(h, 0.65));
+  float sun = max(dot(dir, normalize(uSunDir)), 0.0);
+  col += uSunColor * (pow(sun, 64.0) * 0.85 + pow(sun, 6.0) * 0.14);
+  if (uNight > 0.01 && dir.y > 0.02) {
+    vec3 cell = floor(dir * 130.0);
+    float rnd = hash3(cell);
+    if (rnd > 0.992) {
+      float twinkle = 0.55 + 0.45 * sin(uTime * 2.6 + rnd * 120.0);
+      col += vec3(0.92, 0.96, 1.0) * twinkle * uNight * smoothstep(0.02, 0.25, dir.y);
+    }
+  }
+  gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+export class GameEngine {
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly rig: CameraRig;
+  private readonly chunks: ChunkManager;
+  private readonly vegetation: Vegetation;
+  private readonly clouds: CloudField;
+  private readonly collectibles: Collectibles;
+  private readonly landmarks: Landmarks;
+  private readonly aircraft: Aircraft;
+  private readonly pet = new CompanionPet();
+  private readonly input: InputController;
+  private readonly flight = new FlightController();
+  private readonly audio = new AudioManager();
+  private readonly confetti: ParticlePool;
+  private readonly hud: HudOverlay;
+  private readonly sky: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly rimLight: THREE.DirectionalLight;
+  private readonly heroGlow: THREE.PointLight;
+  private readonly lights: THREE.Light[] = [];
+  private readonly curWaterDeep = new THREE.Color(0x3baee0);
+  private readonly curWaterShallow = new THREE.Color(0x79e2f2);
+  private readonly curFogColor = new THREE.Color(CONFIG.fogColor);
+  private readonly tmpColor = new THREE.Color();
+  private readonly tmpVec = new THREE.Vector3();
+  private readonly control: ControlState = { throttle: 0, strafe: 0, lift: 0 };
+  private readonly look: LookDelta = { dx: 0, dy: 0 };
+  private readonly prevPos = new THREE.Vector3();
+  private readonly palette = [0xff6b6b, 0xffd93d, 0x6bcb77, 0x4d96ff, 0xc77dff, 0xffffff].map((c) => new THREE.Color(c));
+  private readonly bubbleColors = [0xbdf2ff, 0xffd6f5, 0xe9ffd6, 0xfff7c2].map((c) => new THREE.Color(c));
+  private readonly splashColors = [0xdff8ff, 0x9fe6ff].map((c) => new THREE.Color(c));
+  private readonly bumpColors = [0xffffff, 0xfff3c4].map((c) => new THREE.Color(c));
+  private readonly hintViews: LandmarkHintView[];
+  private settings: Settings;
+  private pendingSnapshot = false;
+  private started = false;
+  private disposed = false;
+  private raf = 0;
+  private last = 0;
+  private elapsed = 0;
+  private fpsFrames = 0;
+  private fpsTime = 0;
+  private hudTimer = 0;
+  private hintTimer = 0;
+  private bumpCooldown = 0;
+  private splashCooldown = 0;
+  private interactCooldown = 0;
+  private stars = 0;
+  private rings = 0;
+  private combo = 0;
+  private comboTimer = 0;
+  private hovering = true;
+
+  constructor(private readonly container: HTMLElement) {
+    this.settings = loadSettings();
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.domElement.className = 'game-canvas';
+    container.appendChild(this.renderer.domElement);
+
+    this.scene.fog = new THREE.FogExp2(CONFIG.fogColor, CONFIG.fogDensity);
+    this.scene.background = new THREE.Color(CONFIG.fogColor);
+    this.rig = new CameraRig(container.clientWidth / Math.max(1, container.clientHeight));
+
+    this.hemiLight = new THREE.HemisphereLight(0xe6f6ff, 0x9ad07a, 1.35);
+    this.sunLight = new THREE.DirectionalLight(0xfff5e4, 1.95);
+    this.sunLight.position.set(0.5, 0.92, 0.35).normalize();
+    this.rimLight = new THREE.DirectionalLight(0x9be7ff, 0.55);
+    this.rimLight.position.set(-0.6, 0.45, -0.7).normalize();
+    this.heroGlow = new THREE.PointLight(0xffe8b5, 0, 22, 1.4);
+    this.lights.push(this.hemiLight, this.sunLight, this.rimLight, this.heroGlow);
+    this.scene.add(this.hemiLight, this.sunLight, this.rimLight, this.heroGlow);
+
+    const skyMat = new THREE.ShaderMaterial({
+      vertexShader: SKY_VERT,
+      fragmentShader: SKY_FRAG,
+      uniforms: {
+        uTop: { value: new THREE.Color(CONFIG.skyTopColor) },
+        uHorizon: { value: new THREE.Color(CONFIG.fogColor) },
+        uSunDir: { value: this.sunLight.position.clone() },
+        uSunColor: { value: new THREE.Color(0xfff5e4) },
+        uNight: { value: 0 },
+        uTime: { value: 0 },
+      },
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    });
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(2000, 32, 16), skyMat);
+    this.sky.renderOrder = -10;
+    this.sky.frustumCulled = false;
+    this.scene.add(this.sky);
+
+    this.chunks = new ChunkManager();
+    this.vegetation = new Vegetation(this.chunks.slotCount);
+    this.collectibles = new Collectibles(this.chunks.slotCount, {
+      onStar: (x, y, z) => this.handleStar(x, y, z),
+      onRing: (x, y, z, kind) => this.handleRing(x, y, z, kind),
+    });
+    this.chunks.onAssign(this.vegetation.assign);
+    this.chunks.onAssign(this.collectibles.assign);
+    this.clouds = new CloudField();
+    this.landmarks = new Landmarks();
+    this.aircraft = new Aircraft();
+    this.confetti = new ParticlePool(900, { gravity: 7, drag: 1.6, holdAlpha: true });
+    this.scene.add(
+      this.chunks.group,
+      this.vegetation.group,
+      this.collectibles.group,
+      this.clouds.mesh,
+      this.landmarks.group,
+      this.aircraft.root,
+      this.aircraft.marker,
+      this.aircraft.trail.points,
+      this.pet.root,
+      this.confetti.points,
+    );
+    this.hintViews = this.landmarks.hints.map((h) => ({ id: h.id, name: h.name, emoji: h.emoji, distance: 0, angle: 0 }));
+
+    this.input = new InputController(this.renderer.domElement);
+    this.input.setMouseMode(this.settings.mouseMode);
+    this.input.onAction = (a) => this.handleAction(a);
+
+    this.hud = new HudOverlay(container, {
+      onStart: () => this.start(),
+      onToggleView: () => this.toggleView(),
+      onToggleSound: () => this.toggleSound(),
+      onReset: () => this.resetToSpawn(),
+      onStabilize: () => this.handleAction('stabilize'),
+      onToggleMouseMode: () => this.toggleMouseMode(),
+      onCycleSky: () => this.cycleSkyTheme(),
+      onSelectSky: (id) => this.selectSkyTheme(id),
+      onSnapshot: () => this.requestSnapshot(),
+      onDrawerToggle: (open) => this.handleDrawerToggle(open),
+      onSelectCraftMode: (mode) => this.selectCraftMode(mode),
+      onSelectLivery: (id) => this.selectLivery(id),
+      onUpdateAvatar: (patch) => this.updateAvatar(patch),
+      onResetAvatar: () => this.resetAvatar(),
+      onSensitivity: (v) => {
+        this.settings.sensitivity = v;
+        this.saveSettings();
+      },
+      onUiClick: () => this.audio.playClick(),
+    });
+    this.input.onLockChange = (locked) => this.hud.setMouseMode(this.input.mouseMode, locked);
+    this.hud.setMouseMode(this.settings.mouseMode, false);
+    this.hud.setSound(this.settings.soundOn);
+    this.hud.setSensitivity(this.settings.sensitivity);
+    this.hud.setView(this.rig.mode);
+    this.hud.setLandmarks(this.hintViews);
+    this.audio.setMuted(!this.settings.soundOn);
+    this.applyLivery(this.currentLivery());
+    this.applyAvatar(this.settings.avatar);
+    this.applyCraftMode(this.settings.craftMode);
+    this.applySkyTheme(this.currentSkyTheme(), true);
+
+    this.resetToSpawn(true);
+    window.addEventListener('resize', this.handleResize);
+    this.last = performance.now();
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  private currentLivery(): Livery {
+    return LIVERIES.find((l) => l.id === this.settings.livery) ?? LIVERIES[0];
+  }
+
+  private saveSettings(): void {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
+    } catch {
+      // 存储空间不足时仅跳过照片持久化，保证其余装扮设置不丢失
+      try {
+        const fallback: Settings = { ...this.settings, avatar: { ...this.settings.avatar, photoDataUrl: null } };
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(fallback));
+        if (this.settings.avatar.photoDataUrl) this.hud.toast('照片仅本次生效（本地存储已满）');
+      } catch {
+        /* 隐私模式下忽略 */
+      }
+    }
+  }
+
+  private start(): void {
+    if (this.started) return;
+    this.started = true;
+    this.input.enabled = true;
+    this.audio.unlock();
+    this.audio.playWhoosh();
+    this.hud.hideStart();
+    this.hud.toast('按住 W 起飞吧！✈️');
+  }
+
+  private currentSkyTheme(): SkyThemeSpec {
+    return SKY_THEMES.find((t) => t.id === this.settings.skyTheme) ?? SKY_THEMES[0];
+  }
+
+  private cycleSkyTheme(): void {
+    const idx = SKY_THEMES.findIndex((t) => t.id === this.settings.skyTheme);
+    const next = SKY_THEMES[(idx + 1) % SKY_THEMES.length];
+    this.selectSkyTheme(next.id);
+  }
+
+  private selectSkyTheme(id: SkyThemeId): void {
+    this.settings.skyTheme = id;
+    const theme = this.currentSkyTheme();
+    this.hud.setSkyTheme(theme);
+    this.saveSettings();
+    this.audio.playWhoosh();
+    this.hud.toast(`切换天色：${theme.emoji} ${theme.name}`);
+  }
+
+  private applySkyTheme(theme: SkyThemeSpec, instant = false, dt = 0.016): void {
+    const k = instant ? 1 : 1 - Math.exp(-3.2 * dt);
+    const u = this.sky.material.uniforms;
+    this.tmpColor.setHex(theme.top);
+    (u.uTop.value as THREE.Color).lerp(this.tmpColor, k);
+    this.tmpColor.setHex(theme.horizon);
+    (u.uHorizon.value as THREE.Color).lerp(this.tmpColor, k);
+    this.tmpColor.setHex(theme.fog);
+    this.curFogColor.lerp(this.tmpColor, k);
+    (this.scene.fog as THREE.FogExp2).color.copy(this.curFogColor);
+    (this.scene.fog as THREE.FogExp2).density = damp((this.scene.fog as THREE.FogExp2).density, theme.fogDensity, instant ? 100 : 3.2, dt);
+    (this.scene.background as THREE.Color).copy(this.curFogColor);
+
+    this.tmpColor.setHex(theme.sunColor);
+    this.sunLight.color.lerp(this.tmpColor, k);
+    (u.uSunColor.value as THREE.Color).copy(this.sunLight.color);
+    this.sunLight.intensity = damp(this.sunLight.intensity, theme.sunIntensity, instant ? 100 : 3.2, dt);
+    this.tmpVec.set(theme.sunDir[0], theme.sunDir[1], theme.sunDir[2]).normalize();
+    this.sunLight.position.lerp(this.tmpVec, k).normalize();
+    (u.uSunDir.value as THREE.Vector3).copy(this.sunLight.position);
+
+    this.tmpColor.setHex(theme.hemiSky);
+    this.hemiLight.color.lerp(this.tmpColor, k);
+    this.tmpColor.setHex(theme.hemiGround);
+    this.hemiLight.groundColor.lerp(this.tmpColor, k);
+    this.hemiLight.intensity = damp(this.hemiLight.intensity, theme.hemiIntensity, instant ? 100 : 3.2, dt);
+
+    this.tmpColor.setHex(theme.rimColor);
+    this.rimLight.color.lerp(this.tmpColor, k);
+    this.rimLight.intensity = damp(this.rimLight.intensity, theme.rimIntensity, instant ? 100 : 3.2, dt);
+
+    u.uNight.value = damp(u.uNight.value as number, theme.nightAmount, instant ? 100 : 3.2, dt);
+    this.heroGlow.intensity = damp(this.heroGlow.intensity, theme.nightAmount * 2.4, instant ? 100 : 3.2, dt);
+
+    this.tmpColor.setHex(theme.waterDeep);
+    this.curWaterDeep.lerp(this.tmpColor, k);
+    this.tmpColor.setHex(theme.waterShallow);
+    this.curWaterShallow.lerp(this.tmpColor, k);
+    if (instant) this.hud.setSkyTheme(theme);
+  }
+
+  private handleDrawerToggle(open: boolean): void {
+    this.rig.setPreview(open);
+    this.input.discardLook();
+    if (open) this.hud.toast('拖动画面可 360° 转圈看小英雄哦 ✨');
+  }
+
+  private requestSnapshot(): void {
+    this.pendingSnapshot = true;
+  }
+
+  private exportPostcard(): void {
+    try {
+      const src = this.renderer.domElement;
+      const w = 1280;
+      const h = 720;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      // 背景相框
+      ctx.fillStyle = '#fffdf7';
+      ctx.fillRect(0, 0, w, h);
+
+      // 居中裁切绘制 WebGL 画面
+      const pad = 24;
+      const iw = w - pad * 2;
+      const ih = h - pad * 2 - 54;
+      const srcRatio = src.width / Math.max(1, src.height);
+      const dstRatio = iw / ih;
+      let sx = 0;
+      let sy = 0;
+      let sw = src.width;
+      let sh = src.height;
+      if (srcRatio > dstRatio) {
+        sw = src.height * dstRatio;
+        sx = (src.width - sw) * 0.5;
+      } else {
+        sh = src.width / dstRatio;
+        sy = (src.height - sh) * 0.5;
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(pad, pad, iw, ih, 24);
+      ctx.clip();
+      ctx.drawImage(src, sx, sy, sw, sh, pad, pad, iw, ih);
+      ctx.restore();
+
+      // 底部明信片信息栏
+      const theme = this.currentSkyTheme();
+      ctx.fillStyle = '#23395b';
+      ctx.font = 'bold 28px "Microsoft YaHei", "PingFang SC", sans-serif';
+      ctx.fillText(`☁️ 云上航线 Cloudbound Kids · ${theme.emoji} ${theme.name}`, pad + 8, h - 24);
+      ctx.textAlign = 'right';
+      const today = new Date().toISOString().slice(0, 10);
+      ctx.font = 'bold 24px "Microsoft YaHei", "PingFang SC", sans-serif';
+      ctx.fillText(`⭐ ${this.stars}   ⭕ ${this.rings}   ${today}`, w - pad - 8, h - 24);
+
+      const url = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `cloudbound-postcard-${today}.png`;
+      a.click();
+      this.audio.playCollect(2);
+      this.hud.toast('明信片已保存到本地啦！📸');
+    } catch {
+      this.hud.toast('拍照失败，请稍后再试');
+    }
+  }
+
+  private resetToSpawn(initial = false): void {
+    const x = SITES.spawn.x;
+    const z = SITES.spawn.z + 6;
+    const y = getTerrainHeight(x, z) + 9;
+    this.flight.reset(x, y, z, 0);
+    this.prevPos.copy(this.flight.position);
+    this.chunks.update(x, z, true);
+    this.rig.snap();
+    this.pet.snap();
+    this.input.discardLook();
+    this.hovering = true;
+    if (!initial) {
+      this.audio.playWhoosh();
+      this.hud.toast('回到出发台啦 🏠');
+    }
+  }
+
+  private toggleView(): void {
+    const mode = this.rig.toggle();
+    this.flight.clearAngularMomentum();
+    this.input.discardLook();
+    this.hud.setView(mode);
+    this.audio.playWhoosh();
+  }
+
+  private toggleSound(): void {
+    this.settings.soundOn = !this.settings.soundOn;
+    this.audio.unlock();
+    this.audio.setMuted(!this.settings.soundOn);
+    this.hud.setSound(this.settings.soundOn);
+    this.saveSettings();
+  }
+
+  private toggleMouseMode(): void {
+    this.settings.mouseMode = this.settings.mouseMode === 'drag' ? 'lock' : 'drag';
+    this.input.setMouseMode(this.settings.mouseMode);
+    this.hud.setMouseMode(this.settings.mouseMode, this.input.isLocked);
+    this.saveSettings();
+  }
+
+  private selectCraftMode(mode: CraftMode): void {
+    if (this.settings.craftMode === mode) return;
+    this.settings.craftMode = mode;
+    this.applyCraftMode(mode);
+    this.saveSettings();
+    const p = this.flight.position;
+    this.burst(p.x, p.y, p.z, 40, this.palette, 9, 1.1, 2);
+    this.audio.playBubbles();
+    this.hud.toast(mode === 'hero' ? '变身飞天小英雄！🦸' : '切换回小飞机啦！✈️');
+  }
+
+  private applyCraftMode(mode: CraftMode): void {
+    this.aircraft.setCraftMode(mode);
+    this.hud.setCraftMode(mode);
+  }
+
+  private updateAvatar(patch: Partial<AvatarConfig>): void {
+    this.settings.avatar = { ...this.settings.avatar, ...patch };
+    this.applyAvatar(this.settings.avatar);
+    this.saveSettings();
+    const p = this.flight.position;
+    this.burst(p.x, p.y, p.z, 32, this.palette, 8, 1.0, 2);
+    this.audio.playBubbles();
+  }
+
+  private resetAvatar(): void {
+    this.settings.avatar = { ...DEFAULT_AVATAR };
+    this.applyAvatar(this.settings.avatar);
+    this.saveSettings();
+    const p = this.flight.position;
+    this.burst(p.x, p.y, p.z, 32, this.palette, 8, 1.0, 2);
+    this.audio.playBubbles();
+    this.hud.toast('已恢复默认小英雄形象 ✨');
+  }
+
+  private applyAvatar(avatar: AvatarConfig): void {
+    this.aircraft.setAvatar(avatar);
+    this.pet.setKind(avatar.companion);
+    this.hud.setAvatar(avatar);
+  }
+
+  private selectLivery(id: string): void {
+    this.settings.livery = id;
+    this.applyLivery(this.currentLivery());
+    this.saveSettings();
+    const p = this.flight.position;
+    this.burst(p.x, p.y, p.z, 40, this.palette, 9, 1.1, 2);
+    this.audio.playBubbles();
+  }
+
+  private applyLivery(l: Livery): void {
+    this.aircraft.setLivery(l);
+    this.hud.setLivery(l.id);
+  }
+
+  private handleAction(a: InputAction): void {
+    if (a === 'toggleView') this.toggleView();
+    else if (a === 'stabilize') {
+      this.flight.stabilize();
+      this.input.discardLook();
+      this.audio.playWhoosh();
+      this.hud.toast('回正悬停 🫧');
+    } else if (a === 'interact') {
+      if (this.interactCooldown > 0) return;
+      this.interactCooldown = 0.4;
+      const p = this.flight.position;
+      const n = this.collectibles.magnet(p.x, p.y, p.z, CONFIG.interactRadius);
+      this.burst(p.x, p.y + 1, p.z, 36, this.bubbleColors, 7, 1.4, 3);
+      this.audio.playBubbles();
+      if (n === 0) this.hud.toast('泡泡彩带！🫧');
+    }
+  }
+
+  private burst(x: number, y: number, z: number, count: number, colors: THREE.Color[], speed: number, life: number, up: number): void {
+    for (let i = 0; i < count; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const cosPhi = Math.random() * 2 - 1;
+      const sinPhi = Math.sqrt(1 - cosPhi * cosPhi);
+      const s = speed * (0.4 + Math.random() * 0.6);
+      this.confetti.emit(
+        x,
+        y,
+        z,
+        Math.cos(theta) * sinPhi * s,
+        cosPhi * s + up,
+        Math.sin(theta) * sinPhi * s,
+        colors[i % colors.length],
+        life * (0.7 + Math.random() * 0.6),
+        0.7 + Math.random() * 0.6,
+      );
+    }
+  }
+
+  private handleStar(x: number, y: number, z: number): void {
+    this.stars++;
+    this.combo = this.comboTimer > 0 ? this.combo + 1 : 0;
+    this.comboTimer = 2.5;
+    this.audio.playCollect(this.combo);
+    this.aircraft.triggerCelebrate();
+    this.pet.celebrate();
+    this.burst(x, y, z, 28, this.palette, 10, 1.1, 2);
+    this.hud.setCounts(this.stars, this.rings, 'star');
+    if (this.stars % 10 === 0) this.hud.toast(`太棒了！已收集 ${this.stars} 颗星星 ⭐`);
+  }
+
+  private handleRing(x: number, y: number, z: number, kind: RingKind): void {
+    this.rings++;
+    this.audio.playRing(kind === 'routeDone');
+    this.aircraft.triggerCelebrate();
+    this.pet.celebrate();
+    this.burst(x, y, z, kind === 'routeDone' ? 120 : 60, this.palette, 14, 1.4, 3);
+    this.hud.setCounts(this.stars, this.rings, 'ring');
+    if (kind === 'routeDone') this.hud.toast('新手航线全部完成！🏆');
+    else if (kind === 'route') this.hud.toast('穿环成功！跟着金色圆环飞 ⭕');
+    else this.hud.toast('穿环成功！⭕');
+  }
+
+  private handleResize = (): void => {
+    const w = this.container.clientWidth;
+    const h = Math.max(1, this.container.clientHeight);
+    this.renderer.setSize(w, h);
+    this.rig.resize(w / h);
+  };
+
+  private frame = (now: number): void => {
+    if (this.disposed) return;
+    this.raf = requestAnimationFrame(this.frame);
+    const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
+    this.last = now;
+    this.elapsed += dt;
+    const t = this.elapsed;
+    this.bumpCooldown = Math.max(0, this.bumpCooldown - dt);
+    this.splashCooldown = Math.max(0, this.splashCooldown - dt);
+    this.interactCooldown = Math.max(0, this.interactCooldown - dt);
+    this.comboTimer = Math.max(0, this.comboTimer - dt);
+
+    // 1. 输入 + 飞行（装扮正面预览时，鼠标拖动旋转预览镜头而不改航向）
+    this.input.readControls(this.control);
+    this.input.consumeLook(this.look);
+    if (this.rig.isPreview) {
+      if (this.look.dx !== 0) this.rig.orbitPreview(this.look.dx);
+      this.look.dx = 0;
+      this.look.dy = 0;
+    }
+    this.prevPos.copy(this.flight.position);
+    this.flight.update(dt, this.control, this.look, this.settings.sensitivity);
+
+    // 2. 柔和碰撞：地标 + 附近树木，最后再托底一次
+    let impact = this.flight.events.impact;
+    for (const c of this.landmarks.colliders) {
+      const hit = c.kind === 'sphere' ? this.flight.pushOutSphere(c.x, c.y, c.z, c.r) : this.flight.pushOutCylinder(c.x, c.z, c.r, c.yMin, c.yMax);
+      if (hit > impact) impact = hit;
+    }
+    const v = this.vegetation;
+    const p = this.flight.position;
+    for (let i = 0; i < v.capacity; i++) {
+      const r = v.treeR[i];
+      if (r <= 0) continue;
+      if (Math.abs(v.treeX[i] - p.x) > r + 3 || Math.abs(v.treeZ[i] - p.z) > r + 3) continue;
+      const hit = this.flight.pushOutCylinder(v.treeX[i], v.treeZ[i], r, v.treeBase[i], v.treeTop[i]);
+      if (hit > impact) impact = hit;
+    }
+    this.flight.enforceGround(dt);
+    impact = Math.max(impact, this.flight.events.impact);
+    if (impact > 0 && this.bumpCooldown <= 0) {
+      this.bumpCooldown = 0.5;
+      this.audio.playBump();
+      this.burst(p.x, p.y, p.z, 18, this.bumpColors, 5, 0.6, 1);
+    }
+    if (this.flight.events.splash > 0 && this.splashCooldown <= 0) {
+      this.splashCooldown = 0.6;
+      this.audio.playSplash();
+      this.burst(p.x, CONFIG.waterY + 0.5, p.z, 40, this.splashColors, 6, 0.9, 6);
+    }
+
+    // 起飞提示音
+    if (this.started) {
+      if (this.hovering && this.flight.speed > 12) {
+        this.hovering = false;
+        this.audio.playTakeoff();
+      } else if (!this.hovering && this.flight.speed < 2) this.hovering = true;
+    }
+
+    // 3. 世界 + 天色与动态水波
+    this.applySkyTheme(this.currentSkyTheme(), false, dt);
+    this.sky.material.uniforms.uTime.value = t;
+    this.chunks.update(p.x, p.z);
+    this.chunks.updateWater(
+      t,
+      this.curWaterDeep,
+      this.curWaterShallow,
+      this.sunLight.color,
+      this.sunLight.position,
+      this.curFogColor,
+      (this.scene.fog as THREE.FogExp2).density,
+    );
+    this.clouds.update(p.x, p.z, t);
+    this.landmarks.update(t, dt);
+    this.collectibles.update(t, dt, this.prevPos, p);
+    if (this.landmarks.checkRainbowPass(this.prevPos, p)) {
+      this.audio.playRainbow();
+      this.aircraft.triggerCelebrate();
+      this.pet.celebrate();
+      this.burst(p.x, p.y, p.z, 160, this.palette, 16, 1.8, 4);
+      this.hud.toast('🌈 穿过彩虹门啦！');
+    }
+
+    // 4. 角色、宠物与相机
+    this.aircraft.syncPose(p, this.flight.yaw, this.flight.pitch, this.flight.bank);
+    this.aircraft.update(dt, t, this.flight.speed);
+    const w = this.container.clientWidth;
+    const h = Math.max(1, this.container.clientHeight);
+    this.rig.update(dt, this.flight, w, h);
+    const isFp = this.rig.firstPersonAmount > 0.6;
+    this.aircraft.setFirstPerson(isFp);
+    this.pet.update(dt, t, p, this.flight.yaw, this.flight.speed, isFp);
+    this.heroGlow.position.set(p.x, p.y + 1.8, p.z);
+    this.confetti.update(dt);
+    const cam = this.rig.camera;
+    const pointScale = h / (2 * Math.tan((cam.fov * Math.PI) / 360));
+    this.confetti.setScale(pointScale);
+    this.aircraft.trail.setScale(pointScale);
+    this.sky.position.copy(cam.position);
+    this.hud.setAnchor(this.rig.anchor);
+
+    // 5. 低频 HUD / 音频
+    this.hudTimer += dt;
+    if (this.hudTimer >= 0.1) {
+      this.hudTimer = 0;
+      const speed01 = clamp(this.flight.speed / CONFIG.maxSpeed, 0, 1);
+      this.audio.updateFlight(this.started ? speed01 : 0);
+      this.hud.setFlight(speed01, p.y - this.flight.groundY, this.flight.isStabilizing);
+    }
+    this.hintTimer += dt;
+    if (this.hintTimer >= 0.25) {
+      this.hintTimer = 0;
+      const hints = this.landmarks.hints;
+      for (let i = 0; i < hints.length; i++) {
+        const dx = hints[i].position.x - p.x;
+        const dz = hints[i].position.z - p.z;
+        this.hintViews[i].distance = Math.sqrt(dx * dx + dz * dz);
+        this.hintViews[i].angle = wrapAngle(Math.atan2(-dx, -dz) - this.flight.yaw);
+      }
+      this.hud.updateLandmarks(this.hintViews);
+    }
+
+    this.renderer.render(this.scene, cam);
+    if (this.pendingSnapshot) {
+      this.pendingSnapshot = false;
+      this.exportPostcard();
+    }
+
+    this.fpsFrames++;
+    this.fpsTime += dt;
+    if (this.fpsTime >= 0.5) {
+      this.hud.setFps(Math.round(this.fpsFrames / this.fpsTime));
+      this.fpsFrames = 0;
+      this.fpsTime = 0;
+    }
+  };
+
+  get viewMode(): ViewMode {
+    return this.rig.mode;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    window.removeEventListener('resize', this.handleResize);
+    this.input.dispose();
+    this.hud.dispose();
+    this.audio.dispose();
+    this.chunks.dispose();
+    this.vegetation.dispose();
+    this.collectibles.dispose();
+    this.clouds.dispose();
+    this.landmarks.dispose();
+    this.aircraft.dispose();
+    this.pet.dispose();
+    this.confetti.dispose();
+    this.sky.geometry.dispose();
+    this.sky.material.dispose();
+    for (const l of this.lights) l.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}
