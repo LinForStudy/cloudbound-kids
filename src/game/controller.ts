@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { CONFIG, ControlState, LookDelta, MouseMode, clamp, damp } from './types';
 import { getTerrainHeight } from './noise';
 
-export type InputAction = 'toggleView' | 'stabilize' | 'interact';
+export type InputAction = 'toggleView' | 'stabilize' | 'interact' | 'toggleDemo';
 
 const BLOCK_DEFAULT = new Set(['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 const MAX_MOUSE_STEP = 160;
@@ -71,10 +71,17 @@ export class InputController {
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
     if (BLOCK_DEFAULT.has(e.code)) e.preventDefault();
-    if (!e.repeat && this.enabled) {
-      if (e.code === 'KeyV') this.onAction?.('toggleView');
-      else if (e.code === 'KeyR') this.onAction?.('stabilize');
-      else if (e.code === 'KeyE') this.onAction?.('interact');
+    if (!e.repeat) {
+      if (e.code === 'F9') {
+        e.preventDefault();
+        this.onAction?.('toggleDemo');
+        return;
+      }
+      if (this.enabled) {
+        if (e.code === 'KeyV') this.onAction?.('toggleView');
+        else if (e.code === 'KeyR') this.onAction?.('stabilize');
+        else if (e.code === 'KeyE') this.onAction?.('interact');
+      }
     }
     this.keys.add(e.code);
   };
@@ -237,6 +244,23 @@ export class FlightController {
     const bankTarget = clamp(-strafe * 0.32 + this.yawRate * 0.35, -CONFIG.maxBank, CONFIG.maxBank);
     this.bank = damp(this.bank, stab ? 0 : bankTarget, 5, dt);
 
+    this.enforceGround(dt);
+  }
+
+  /** 演示镜头模式：直接按导演轨迹更新姿态与速度，仍保持防穿地约束 */
+  applyDemoPose(pos: THREE.Vector3, dir: THREE.Vector3, speed: number, bank: number, dt: number): void {
+    this.events.impact = 0;
+    this.events.splash = 0;
+    this.stabilizeTimer = 0;
+    this.position.copy(pos);
+    this.forward.copy(dir).normalize();
+    this.yaw = this.targetYaw = Math.atan2(-this.forward.x, -this.forward.z);
+    this.pitch = this.targetPitch = clamp(Math.asin(clamp(this.forward.y, -1, 1)), -CONFIG.pitchLimit, CONFIG.pitchLimit);
+    this.bank = bank;
+    this.speed = speed;
+    this.yawRate = 0;
+    this.right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    this.velocity.copy(this.forward).multiplyScalar(speed);
     this.enforceGround(dt);
   }
 

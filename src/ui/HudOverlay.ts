@@ -535,6 +535,11 @@ export class HudOverlay {
     if (isDrawerOpen !== wasDrawerOpen) this.cb.onDrawerToggle(isDrawerOpen);
   }
 
+  setDemoMode(on: boolean, capture = false): void {
+    this.root.classList.toggle('demo-mode', on);
+    this.root.classList.toggle('capture-mode', capture);
+  }
+
   hideStart(): void {
     this.startOverlay.classList.add('gone');
   }

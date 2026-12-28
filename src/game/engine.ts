@@ -25,8 +25,10 @@ import {
 import { ChunkManager } from './chunks';
 import { CloudField, Collectibles, Landmarks, RingKind, Vegetation } from './landmarks';
 import { Aircraft } from './aircraft';
+import { Atmosphere } from './atmosphere';
 import { CompanionPet } from './companion';
 import { FlightController, InputAction, InputController } from './controller';
+import { DEMO_DURATION, DemoActions, DemoDirector } from './demo';
 import { CameraRig } from './cameraRig';
 import { AudioManager } from './audio';
 import { ParticlePool } from './particles';
@@ -103,11 +105,12 @@ void main() {
   float h = clamp(dir.y * 1.4 + 0.04, 0.0, 1.0);
   vec3 col = mix(uHorizon, uTop, pow(h, 0.65));
   float sun = max(dot(dir, normalize(uSunDir)), 0.0);
-  col += uSunColor * (pow(sun, 64.0) * 0.85 + pow(sun, 6.0) * 0.14);
+  float sunDisc = smoothstep(0.9965, 0.9985, sun);
+  col += uSunColor * (sunDisc * 1.15 + pow(sun, 48.0) * 0.72 + pow(sun, 6.0) * 0.16);
   if (uNight > 0.01 && dir.y > 0.02) {
     vec3 cell = floor(dir * 130.0);
     float rnd = hash3(cell);
-    if (rnd > 0.992) {
+    if (rnd > 0.991) {
       float twinkle = 0.55 + 0.45 * sin(uTime * 2.6 + rnd * 120.0);
       col += vec3(0.92, 0.96, 1.0) * twinkle * uNight * smoothstep(0.02, 0.25, dir.y);
     }
@@ -127,9 +130,14 @@ export class GameEngine {
   private readonly collectibles: Collectibles;
   private readonly landmarks: Landmarks;
   private readonly aircraft: Aircraft;
+  private readonly atmosphere: Atmosphere;
   private readonly pet = new CompanionPet();
   private readonly input: InputController;
   private readonly flight = new FlightController();
+  private readonly demo = new DemoDirector();
+  private readonly demoPos = new THREE.Vector3();
+  private readonly demoDir = new THREE.Vector3();
+  private readonly captureMode: boolean;
   private readonly audio = new AudioManager();
   private readonly confetti: ParticlePool;
   private readonly hud: HudOverlay;
@@ -141,9 +149,12 @@ export class GameEngine {
   private readonly lights: THREE.Light[] = [];
   private readonly curWaterDeep = new THREE.Color(0x3baee0);
   private readonly curWaterShallow = new THREE.Color(0x79e2f2);
+  private readonly curCloudTop = new THREE.Color(0xffffff);
+  private readonly curCloudBottom = new THREE.Color(0xc3e4ff);
   private readonly curFogColor = new THREE.Color(CONFIG.fogColor);
   private readonly tmpColor = new THREE.Color();
   private readonly tmpVec = new THREE.Vector3();
+  private readonly sunOffset = new THREE.Vector3();
   private readonly control: ControlState = { throttle: 0, strafe: 0, lift: 0 };
   private readonly look: LookDelta = { dx: 0, dy: 0 };
   private readonly prevPos = new THREE.Vector3();
@@ -174,11 +185,19 @@ export class GameEngine {
 
   constructor(private readonly container: HTMLElement) {
     this.settings = loadSettings();
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const params = new URLSearchParams(window.location.search);
+    this.captureMode = params.get('demo') === 'capture';
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: this.captureMode,
+    });
+    this.renderer.setPixelRatio(this.captureMode ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.className = 'game-canvas';
     container.appendChild(this.renderer.domElement);
 
@@ -188,12 +207,23 @@ export class GameEngine {
 
     this.hemiLight = new THREE.HemisphereLight(0xe6f6ff, 0x9ad07a, 1.35);
     this.sunLight = new THREE.DirectionalLight(0xfff5e4, 1.95);
-    this.sunLight.position.set(0.5, 0.92, 0.35).normalize();
+    this.sunLight.position.set(60, 110, 42);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.camera.far = 280;
+    const sExtent = 95;
+    this.sunLight.shadow.camera.left = -sExtent;
+    this.sunLight.shadow.camera.right = sExtent;
+    this.sunLight.shadow.camera.top = sExtent;
+    this.sunLight.shadow.camera.bottom = -sExtent;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.04;
     this.rimLight = new THREE.DirectionalLight(0x9be7ff, 0.55);
     this.rimLight.position.set(-0.6, 0.45, -0.7).normalize();
     this.heroGlow = new THREE.PointLight(0xffe8b5, 0, 22, 1.4);
     this.lights.push(this.hemiLight, this.sunLight, this.rimLight, this.heroGlow);
-    this.scene.add(this.hemiLight, this.sunLight, this.rimLight, this.heroGlow);
+    this.scene.add(this.hemiLight, this.sunLight, this.sunLight.target, this.rimLight, this.heroGlow);
 
     const skyMat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERT,
@@ -226,6 +256,7 @@ export class GameEngine {
     this.clouds = new CloudField();
     this.landmarks = new Landmarks();
     this.aircraft = new Aircraft();
+    this.atmosphere = new Atmosphere();
     this.confetti = new ParticlePool(900, { gravity: 7, drag: 1.6, holdAlpha: true });
     this.scene.add(
       this.chunks.group,
@@ -233,6 +264,7 @@ export class GameEngine {
       this.collectibles.group,
       this.clouds.mesh,
       this.landmarks.group,
+      this.atmosphere.group,
       this.aircraft.root,
       this.aircraft.marker,
       this.aircraft.trail.points,
@@ -280,8 +312,26 @@ export class GameEngine {
 
     this.resetToSpawn(true);
     window.addEventListener('resize', this.handleResize);
-    this.last = performance.now();
-    this.raf = requestAnimationFrame(this.frame);
+    if (this.captureMode) {
+      this.startDemo(true);
+      (window as unknown as Record<string, unknown>).__cloudboundCapture = {
+        duration: DEMO_DURATION,
+        step: (dt: number) => this.stepFrame(dt),
+        getState: () => ({
+          time: this.demo.time,
+          stars: this.stars,
+          rings: this.rings,
+          view: this.rig.mode,
+          craft: this.settings.craftMode,
+          sky: this.settings.skyTheme,
+        }),
+      };
+      this.stepFrame(1 / 60);
+    } else {
+      if (params.get('demo') === '1') this.startDemo(false);
+      this.last = performance.now();
+      this.raf = requestAnimationFrame(this.frame);
+    }
   }
 
   private currentLivery(): Livery {
@@ -350,8 +400,15 @@ export class GameEngine {
     (u.uSunColor.value as THREE.Color).copy(this.sunLight.color);
     this.sunLight.intensity = damp(this.sunLight.intensity, theme.sunIntensity, instant ? 100 : 3.2, dt);
     this.tmpVec.set(theme.sunDir[0], theme.sunDir[1], theme.sunDir[2]).normalize();
-    this.sunLight.position.lerp(this.tmpVec, k).normalize();
-    (u.uSunDir.value as THREE.Vector3).copy(this.sunLight.position);
+    (u.uSunDir.value as THREE.Vector3).lerp(this.tmpVec, k).normalize();
+
+    // 体积感云层顶/底色随天色联动
+    const cTop = theme.id === 'night' ? 0x6f8ed0 : theme.id === 'sunset' ? 0xffe9d2 : 0xffffff;
+    const cBot = theme.id === 'night' ? 0x26386b : theme.id === 'sunset' ? 0xd99bc4 : 0xc3e4ff;
+    this.tmpColor.setHex(cTop);
+    this.curCloudTop.lerp(this.tmpColor, k);
+    this.tmpColor.setHex(cBot);
+    this.curCloudBottom.lerp(this.tmpColor, k);
 
     this.tmpColor.setHex(theme.hemiSky);
     this.hemiLight.color.lerp(this.tmpColor, k);
@@ -539,8 +596,73 @@ export class GameEngine {
     this.hud.setLivery(l.id);
   }
 
+  private readonly demoActions: DemoActions = {
+    setView: (mode) => {
+      if (this.rig.mode !== mode) {
+        this.rig.toggle();
+        this.flight.clearAngularMomentum();
+        this.input.discardLook();
+        this.hud.setView(this.rig.mode);
+      }
+    },
+    setCraftMode: (mode) => {
+      if (this.settings.craftMode !== mode) {
+        this.settings.craftMode = mode;
+        this.applyCraftMode(mode);
+        const p = this.flight.position;
+        this.burst(p.x, p.y, p.z, 40, this.palette, 9, 1.1, 2);
+      }
+    },
+    setLivery: (id) => {
+      if (this.settings.livery !== id) {
+        this.settings.livery = id;
+        this.applyLivery(this.currentLivery());
+        const p = this.flight.position;
+        this.burst(p.x, p.y, p.z, 42, this.palette, 9, 1.1, 2);
+      }
+    },
+    setSkyTheme: (id) => {
+      if (this.settings.skyTheme !== id) {
+        this.settings.skyTheme = id;
+        this.hud.setSkyTheme(this.currentSkyTheme());
+      }
+    },
+    triggerBubbles: () => {
+      const p = this.flight.position;
+      this.collectibles.magnet(p.x, p.y, p.z, CONFIG.interactRadius);
+      this.burst(p.x, p.y + 1, p.z, 48, this.bubbleColors, 8, 1.4, 3);
+    },
+  };
+
+  private startDemo(capture: boolean): void {
+    if (!this.started) {
+      this.started = true;
+      this.input.enabled = true;
+      this.hud.hideStart();
+    }
+    const startPos = this.demo.start(this.demoActions);
+    this.hud.setDemoMode(true, capture);
+    this.flight.reset(startPos.x, startPos.y, startPos.z, 0);
+    this.prevPos.copy(startPos);
+    this.chunks.update(startPos.x, startPos.z, true);
+    this.rig.snap();
+    this.pet.snap();
+    this.input.discardLook();
+    if (!capture) this.hud.toast('🎬 演示镜头模式已开启（按 F9 退出）');
+  }
+
+  private stopDemo(): void {
+    this.demo.stop();
+    this.hud.setDemoMode(false, false);
+    this.flight.clearAngularMomentum();
+    this.hud.toast('已回到自由飞行 ✈️');
+  }
+
   private handleAction(a: InputAction): void {
-    if (a === 'toggleView') this.toggleView();
+    if (a === 'toggleDemo') {
+      if (this.demo.active) this.stopDemo();
+      else this.startDemo(false);
+    } else if (a === 'toggleView') this.toggleView();
     else if (a === 'stabilize') {
       this.flight.stabilize();
       this.input.discardLook();
@@ -613,6 +735,10 @@ export class GameEngine {
     this.raf = requestAnimationFrame(this.frame);
     const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
     this.last = now;
+    this.stepFrame(dt);
+  };
+
+  private stepFrame(dt: number): void {
     this.elapsed += dt;
     const t = this.elapsed;
     this.bumpCooldown = Math.max(0, this.bumpCooldown - dt);
@@ -620,16 +746,21 @@ export class GameEngine {
     this.interactCooldown = Math.max(0, this.interactCooldown - dt);
     this.comboTimer = Math.max(0, this.comboTimer - dt);
 
-    // 1. 输入 + 飞行（装扮正面预览时，鼠标拖动旋转预览镜头而不改航向）
-    this.input.readControls(this.control);
-    this.input.consumeLook(this.look);
-    if (this.rig.isPreview) {
-      if (this.look.dx !== 0) this.rig.orbitPreview(this.look.dx);
-      this.look.dx = 0;
-      this.look.dy = 0;
-    }
+    // 1. 输入 + 飞行（演示镜头模式按导演航线自动巡航）
     this.prevPos.copy(this.flight.position);
-    this.flight.update(dt, this.control, this.look, this.settings.sensitivity);
+    if (this.demo.active) {
+      const sample = this.demo.sample(dt, this.demoActions, this.demoPos, this.demoDir);
+      this.flight.applyDemoPose(this.demoPos, this.demoDir, sample.speed, sample.bank, dt);
+    } else {
+      this.input.readControls(this.control);
+      this.input.consumeLook(this.look);
+      if (this.rig.isPreview) {
+        if (this.look.dx !== 0) this.rig.orbitPreview(this.look.dx);
+        this.look.dx = 0;
+        this.look.dy = 0;
+      }
+      this.flight.update(dt, this.control, this.look, this.settings.sensitivity);
+    }
 
     // 2. 柔和碰撞：地标 + 附近树木，最后再托底一次
     let impact = this.flight.events.impact;
@@ -667,21 +798,43 @@ export class GameEngine {
       } else if (!this.hovering && this.flight.speed < 2) this.hovering = true;
     }
 
-    // 3. 世界 + 天色与动态水波
-    this.applySkyTheme(this.currentSkyTheme(), false, dt);
+    // 3. 世界 + 天色、跟随柔影与动态水波
+    const theme = this.currentSkyTheme();
+    this.applySkyTheme(theme, false, dt);
+    const sunDir = this.sky.material.uniforms.uSunDir.value as THREE.Vector3;
+    // 跟随玩家位置的纹素对齐阴影相机（2m 步进防抖）
+    const sx = Math.round(p.x * 0.5) * 2;
+    const sy = Math.round(p.y * 0.5) * 2;
+    const sz = Math.round(p.z * 0.5) * 2;
+    this.sunLight.target.position.set(sx, sy, sz);
+    this.sunOffset.copy(sunDir).multiplyScalar(135);
+    this.sunLight.position.set(sx + this.sunOffset.x, sy + this.sunOffset.y, sz + this.sunOffset.z);
+
     this.sky.material.uniforms.uTime.value = t;
-    this.chunks.update(p.x, p.z);
+    this.chunks.update(p.x, p.z, this.captureMode);
     this.chunks.updateWater(
       t,
       this.curWaterDeep,
       this.curWaterShallow,
       this.sunLight.color,
-      this.sunLight.position,
+      sunDir,
+      this.curFogColor,
+      (this.scene.fog as THREE.FogExp2).density,
+    );
+    this.clouds.updateLighting(
+      this.curCloudTop,
+      this.curCloudBottom,
+      sunDir,
+      this.sunLight.color,
       this.curFogColor,
       (this.scene.fog as THREE.FogExp2).density,
     );
     this.clouds.update(p.x, p.z, t);
     this.landmarks.update(t, dt);
+    this.landmarks.getWaterfallBottom(this.tmpVec);
+    this.atmosphere.setWaterfallOrigin(this.tmpVec.x, this.tmpVec.y, this.tmpVec.z);
+    const speed01Now = clamp(this.flight.speed / CONFIG.maxSpeed, 0, 1);
+    this.atmosphere.update(dt, t, p.x, p.y, p.z, this.flight.forward, speed01Now, theme.nightAmount, theme.id === 'sunset');
     this.collectibles.update(t, dt, this.prevPos, p);
     if (this.landmarks.checkRainbowPass(this.prevPos, p)) {
       this.audio.playRainbow();
@@ -706,6 +859,7 @@ export class GameEngine {
     const pointScale = h / (2 * Math.tan((cam.fov * Math.PI) / 360));
     this.confetti.setScale(pointScale);
     this.aircraft.trail.setScale(pointScale);
+    this.atmosphere.setPointScale(pointScale);
     this.sky.position.copy(cam.position);
     this.hud.setAnchor(this.rig.anchor);
 
@@ -762,6 +916,7 @@ export class GameEngine {
     this.collectibles.dispose();
     this.clouds.dispose();
     this.landmarks.dispose();
+    this.atmosphere.dispose();
     this.aircraft.dispose();
     this.pet.dispose();
     this.confetti.dispose();

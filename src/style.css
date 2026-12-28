@@ -50,6 +50,24 @@ body,
   pointer-events: auto;
 }
 
+.hud.demo-mode .fps,
+.hud.demo-mode .keys,
+.hud.demo-mode .lock-hint {
+  display: none !important;
+}
+
+.hud.capture-mode .button-bar,
+.hud.capture-mode .gauges,
+.hud.capture-mode .toast,
+.hud.capture-mode .panel,
+.hud.capture-mode .view-badge {
+  display: none !important;
+}
+
+.hud.capture-mode .counter {
+  top: 76px;
+}
+
 .hidden {
   display: none !important;
 }

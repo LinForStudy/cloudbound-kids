@@ -9,26 +9,30 @@ interface Chunk {
   slot: number;
   cx: number;
   cz: number;
-  mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>;
+  mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
   queued: boolean;
 }
 
-// 生物群系色带：深水 → 浅水 → 沙滩 → 草坡 → 暖色丘陵 → 岩石 → 雪顶
+// 生物群系色带：深水 → 浅水 → 浪花岸线 → 沙滩 → 翠绿草坡 → 暖色丘陵 → 岩石 → 雪顶
 const STOPS: Array<{ h: number; c: THREE.Color }> = (
   [
-    [-14, 0x2f7fa8],
-    [-2, 0x5cc0cf],
-    [0.4, 0xeadb9f],
-    [2.4, 0xf7e6ad],
-    [4.2, 0x7fd36b],
-    [14, 0x5fc25a],
-    [24, 0xa9cf5b],
-    [34, 0xf0bd6c],
-    [50, 0xdb9a6c],
-    [62, 0xcbbab2],
+    [-14, 0x26749e],
+    [-2.2, 0x52c7d6],
+    [-0.15, 0xcff7f5],
+    [0.55, 0xf2e3a8],
+    [2.6, 0xf7e9b5],
+    [4.4, 0x7bd865],
+    [14, 0x58c456],
+    [24, 0xa2d45a],
+    [35, 0xf2bf6d],
+    [50, 0xd99b6c],
+    [62, 0xcab8b0],
     [70, 0xffffff],
   ] as Array<[number, number]>
 ).map(([h, hex]) => ({ h, c: new THREE.Color(hex) }));
+
+const CLIFF_WARM = new THREE.Color(0xb8967c);
+const CLIFF_HIGH = new THREE.Color(0xa69b97);
 
 function biomeColor(h: number, jitter: number, out: THREE.Color): void {
   const last = STOPS.length - 1;
@@ -76,15 +80,16 @@ void main() {
   ));
   vec3 viewDir = normalize(cameraPosition - vWorldPos);
   float fresnel = pow(1.0 - max(dot(viewDir, n), 0.0), 3.0);
-  vec3 col = mix(uDeep, uShallow, clamp(0.42 + wave * 0.22 + fresnel * 0.45, 0.0, 1.0));
+  vec3 col = mix(uDeep, uShallow, clamp(0.42 + wave * 0.22 + fresnel * 0.48, 0.0, 1.0));
   vec3 halfDir = normalize(normalize(uSunDir) + viewDir);
-  float spec = pow(max(dot(n, halfDir), 0.0), 64.0) * 0.72;
-  float sparkle = smoothstep(0.76, 0.96, wave) * 0.14;
-  col += uSunColor * (spec + sparkle);
+  float spec = pow(max(dot(n, halfDir), 0.0), 72.0) * 0.85;
+  float sparkle = smoothstep(0.72, 0.96, wave) * 0.22;
+  float crest = smoothstep(0.68, 0.92, sin(p.x * 0.24 - uTime * 1.7) * cos(p.y * 0.21 + uTime * 1.3)) * 0.14;
+  col += uSunColor * (spec + sparkle) + vec3(crest);
   float dist = length(cameraPosition - vWorldPos);
   float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
   col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
-  gl_FragColor = vec4(col, 0.86);
+  gl_FragColor = vec4(col, 0.84);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -93,7 +98,7 @@ export class ChunkManager {
   readonly group = new THREE.Group();
   readonly water: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   private readonly chunks: Chunk[] = [];
-  private readonly material: THREE.MeshLambertMaterial;
+  private readonly material: THREE.MeshStandardMaterial;
   private readonly waterMat: THREE.ShaderMaterial;
   private readonly indexAttr: THREE.BufferAttribute;
   private readonly queue: Chunk[] = [];
@@ -107,7 +112,12 @@ export class ChunkManager {
     const seg = CONFIG.chunkSegments;
     const size = CONFIG.chunkSize;
     const vcount = (seg + 1) * (seg + 1);
-    this.material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    this.material = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      flatShading: true,
+      roughness: 0.92,
+      metalness: 0.02,
+    });
 
     const idx = new Uint16Array(seg * seg * 6);
     let p = 0;
@@ -136,6 +146,7 @@ export class ChunkManager {
       // 固定包围球，重建时无需重新计算
       geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(size / 2, 40, size / 2), 160);
       const mesh = new THREE.Mesh(geo, this.material);
+      mesh.receiveShadow = true;
       mesh.visible = false;
       this.group.add(mesh);
       this.chunks.push({ slot: i, cx: Number.NaN, cz: Number.NaN, mesh, queued: false });
@@ -266,8 +277,21 @@ export class ChunkManager {
         pa[v * 3] = ix * step;
         pa[v * 3 + 1] = h;
         pa[v * 3 + 2] = iz * step;
-        const jitter = ((hash2(Math.round(wx), Math.round(wz), 7) & 255) / 255 - 0.5) * 0.05;
+        const jitter = ((hash2(Math.round(wx), Math.round(wz), 7) & 255) / 255 - 0.5) * 0.045;
         biomeColor(h, jitter, this.color);
+        // 坡度感知悬崖岩石 + 山谷柔和明暗层次
+        const hx = getTerrainHeight(wx + 2.4, wz) - h;
+        const hz = getTerrainHeight(wx, wz + 2.4) - h;
+        const slope = Math.sqrt(hx * hx + hz * hz) / 2.4;
+        if (h > 2.2 && h < 66 && slope > 0.42) {
+          const rockMix = Math.min(1, (slope - 0.42) / 0.55);
+          this.color.lerp(h > 42 ? CLIFF_HIGH : CLIFF_WARM, rockMix * 0.85);
+        }
+        // 山脊微亮、山谷微暗的绘本感环境光层次
+        if (h > 3 && h < 62) {
+          const ridge = Math.min(0.04, Math.max(-0.04, (h - 16) * 0.0012));
+          this.color.offsetHSL(0, 0, ridge);
+        }
         ca[v * 3] = this.color.r;
         ca[v * 3 + 1] = this.color.g;
         ca[v * 3 + 2] = this.color.b;

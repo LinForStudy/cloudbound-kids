@@ -64,6 +64,8 @@ function inExclusion(x: number, z: number): boolean {
 
 // ───────────────────────────── 植被（每区块固定槽位的 InstancedMesh） ─────────────────────────────
 
+const FLOWERS_PER_CHUNK = 26;
+
 export class Vegetation {
   readonly group = new THREE.Group();
   readonly capacity: number;
@@ -74,12 +76,15 @@ export class Vegetation {
   readonly treeR: Float32Array;
   private readonly trunks: THREE.InstancedMesh;
   private readonly cones: THREE.InstancedMesh;
+  private readonly conesTop: THREE.InstancedMesh;
   private readonly bushes: THREE.InstancedMesh;
+  private readonly flowers: THREE.InstancedMesh;
   private readonly bag = new ResourceBag();
   private readonly dummy = new THREE.Object3D();
   private readonly color = new THREE.Color();
-  private readonly greens = [0x4cbf56, 0x6fd16a, 0x3fae6a, 0x8bd650].map((c) => new THREE.Color(c));
+  private readonly greens = [0x46bd55, 0x6cd46a, 0x3ba864, 0x86d64e].map((c) => new THREE.Color(c));
   private readonly autumn = [0xf2a541, 0xf37b5a, 0xe9c46a].map((c) => new THREE.Color(c));
+  private readonly flowerColors = [0xffffff, 0xffe45e, 0xff9ebb, 0xb8e1ff].map((c) => new THREE.Color(c));
 
   constructor(slotCount: number) {
     this.capacity = slotCount * CONFIG.treesPerChunk;
@@ -89,14 +94,19 @@ export class Vegetation {
     this.treeBase = new Float32Array(cap);
     this.treeTop = new Float32Array(cap);
     this.treeR = new Float32Array(cap);
-    const trunkGeo = this.bag.geo(new THREE.CylinderGeometry(0.35, 0.5, 2.2, 5));
-    const coneGeo = this.bag.geo(new THREE.ConeGeometry(1.8, 4.2, 6));
-    const bushGeo = this.bag.geo(new THREE.IcosahedronGeometry(1.9, 0));
-    this.trunks = new THREE.InstancedMesh(trunkGeo, this.bag.lambert(0x9a6b4a), cap);
+    const trunkGeo = this.bag.geo(new THREE.CylinderGeometry(0.32, 0.52, 2.2, 5));
+    const coneGeo = this.bag.geo(new THREE.ConeGeometry(2.0, 3.6, 6));
+    const coneTopGeo = this.bag.geo(new THREE.ConeGeometry(1.38, 3.0, 6));
+    const bushGeo = this.bag.geo(new THREE.IcosahedronGeometry(1.9, 1));
+    const flowerGeo = this.bag.geo(new THREE.IcosahedronGeometry(0.45, 0));
+    this.trunks = new THREE.InstancedMesh(trunkGeo, this.bag.lambert(0x936243), cap);
     this.cones = new THREE.InstancedMesh(coneGeo, this.bag.lambert(0xffffff), cap);
+    this.conesTop = new THREE.InstancedMesh(coneTopGeo, this.bag.lambert(0xffffff), cap);
     this.bushes = new THREE.InstancedMesh(bushGeo, this.bag.lambert(0xffffff), cap);
-    for (const m of [this.trunks, this.cones, this.bushes]) {
+    for (const m of [this.trunks, this.cones, this.conesTop, this.bushes]) {
       m.frustumCulled = false;
+      m.castShadow = true;
+      m.receiveShadow = true;
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       for (let i = 0; i < cap; i++) {
         m.setMatrixAt(i, HIDDEN);
@@ -104,6 +114,17 @@ export class Vegetation {
       }
       this.group.add(m);
     }
+
+    const flowerCap = slotCount * FLOWERS_PER_CHUNK;
+    this.flowers = new THREE.InstancedMesh(flowerGeo, this.bag.lambert(0xffffff, 0xffffff, 0.14), flowerCap);
+    this.flowers.frustumCulled = false;
+    this.flowers.receiveShadow = true;
+    this.flowers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < flowerCap; i++) {
+      this.flowers.setMatrixAt(i, HIDDEN);
+      this.flowers.setColorAt(i, this.flowerColors[0]);
+    }
+    this.group.add(this.flowers);
   }
 
   assign = (slot: number, cx: number, cz: number): void => {
@@ -116,7 +137,7 @@ export class Vegetation {
       const x = (cx + rng()) * size;
       const z = (cz + rng()) * size;
       const roll = rng();
-      const s = 0.75 + rng() * 0.9;
+      const s = 0.78 + rng() * 0.92;
       const rot = rng() * Math.PI * 2;
       const kind = rng();
       const tint = rng();
@@ -124,6 +145,7 @@ export class Vegetation {
       if (h < 2.6 || h > 42 || roll > forestDensity(x, z) || inExclusion(x, z)) {
         this.trunks.setMatrixAt(i, HIDDEN);
         this.cones.setMatrixAt(i, HIDDEN);
+        this.conesTop.setMatrixAt(i, HIDDEN);
         this.bushes.setMatrixAt(i, HIDDEN);
         this.treeR[i] = 0;
         continue;
@@ -136,19 +158,30 @@ export class Vegetation {
       const palette = h > 28 ? this.autumn : this.greens;
       this.color.copy(palette[Math.floor(tint * palette.length) % palette.length]);
       let top: number;
-      if (kind < 0.55) {
-        d.position.set(x, h + 4.3 * s - 0.5, z);
+      if (kind < 0.58) {
+        // 两层叠塔松树，顶层略明亮
+        d.position.set(x, h + 3.4 * s - 0.3, z);
         d.updateMatrix();
         this.cones.setMatrixAt(i, d.matrix);
         this.cones.setColorAt(i, this.color);
+
+        d.rotation.set(0, rot + 0.5, 0);
+        d.position.set(x, h + 5.2 * s - 0.3, z);
+        d.updateMatrix();
+        this.conesTop.setMatrixAt(i, d.matrix);
+        this.color.offsetHSL(0, 0, 0.045);
+        this.conesTop.setColorAt(i, this.color);
+
         this.bushes.setMatrixAt(i, HIDDEN);
-        top = h + 6.4 * s;
+        top = h + 6.8 * s;
       } else {
         d.position.set(x, h + 3.5 * s, z);
+        d.scale.set(s * 1.1, s * 0.95, s * 1.1);
         d.updateMatrix();
         this.bushes.setMatrixAt(i, d.matrix);
         this.bushes.setColorAt(i, this.color);
         this.cones.setMatrixAt(i, HIDDEN);
+        this.conesTop.setMatrixAt(i, HIDDEN);
         top = h + 5.4 * s;
       }
       this.treeX[i] = x;
@@ -157,14 +190,36 @@ export class Vegetation {
       this.treeTop[i] = top;
       this.treeR[i] = 1.6 * s;
     }
-    for (const m of [this.trunks, this.cones, this.bushes]) {
+
+    // 草坡彩色野花簇
+    for (let f = 0; f < FLOWERS_PER_CHUNK; f++) {
+      const i = slot * FLOWERS_PER_CHUNK + f;
+      const fx = (cx + rng()) * size;
+      const fz = (cz + rng()) * size;
+      const fh = getTerrainHeight(fx, fz);
+      const fs = 0.65 + rng() * 0.95;
+      const frot = rng() * Math.PI * 2;
+      const fcol = Math.floor(rng() * this.flowerColors.length);
+      if (fh < 3.4 || fh > 24 || inExclusion(fx, fz)) {
+        this.flowers.setMatrixAt(i, HIDDEN);
+        continue;
+      }
+      d.position.set(fx, fh + 0.22 * fs, fz);
+      d.rotation.set(0, frot, 0);
+      d.scale.set(fs * 1.25, fs * 0.62, fs * 1.25);
+      d.updateMatrix();
+      this.flowers.setMatrixAt(i, d.matrix);
+      this.flowers.setColorAt(i, this.flowerColors[fcol]);
+    }
+
+    for (const m of [this.trunks, this.cones, this.conesTop, this.bushes, this.flowers]) {
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
     }
   };
 
   dispose(): void {
-    for (const m of [this.trunks, this.cones, this.bushes]) m.dispose();
+    for (const m of [this.trunks, this.cones, this.conesTop, this.bushes, this.flowers]) m.dispose();
     this.bag.dispose();
     this.group.removeFromParent();
   }
@@ -181,17 +236,74 @@ function wrap(v: number, size: number): number {
   return ((((v + half) % size) + size) % size) - half;
 }
 
+const CLOUD_VERT = /* glsl */ `
+varying vec3 vNormal;
+varying vec3 vWorldPos;
+void main() {
+  #ifdef USE_INSTANCING
+    vec4 localPos = instanceMatrix * vec4(position, 1.0);
+    vNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+  #else
+    vec4 localPos = vec4(position, 1.0);
+    vNormal = normalize(mat3(modelMatrix) * normal);
+  #endif
+  vec4 wp = modelMatrix * localPos;
+  vWorldPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}`;
+
+const CLOUD_FRAG = /* glsl */ `
+uniform vec3 uTopColor;
+uniform vec3 uBottomColor;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+varying vec3 vNormal;
+varying vec3 vWorldPos;
+void main() {
+  vec3 n = normalize(vNormal);
+  vec3 sun = normalize(uSunDir);
+  float topMask = clamp(n.y * 0.55 + 0.5 + dot(n, sun) * 0.28, 0.0, 1.0);
+  vec3 col = mix(uBottomColor, uTopColor, smoothstep(0.08, 0.92, topMask));
+  vec3 viewDir = normalize(cameraPosition - vWorldPos);
+  float rim = pow(1.0 - max(dot(viewDir, n), 0.0), 2.5) * max(dot(sun, -viewDir) * 0.5 + 0.5, 0.0);
+  col += uSunColor * rim * 0.22;
+  float dist = length(cameraPosition - vWorldPos);
+  float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+  col = mix(col, uFogColor, clamp(fogFactor * 0.88, 0.0, 1.0));
+  gl_FragColor = vec4(col, 0.96);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
 export class CloudField {
   readonly mesh: THREE.InstancedMesh;
   private readonly bag = new ResourceBag();
+  private readonly cloudMat: THREE.ShaderMaterial;
   private readonly base = new Float32Array(CLOUD_COUNT * 3);
   private readonly puff = new Float32Array(CLOUD_COUNT * PUFFS * 4);
   private readonly dummy = new THREE.Object3D();
 
   constructor() {
-    const geo = this.bag.geo(new THREE.IcosahedronGeometry(1, 1));
-    const mat = this.bag.lambert(0xffffff, 0xffffff, 0.45);
-    this.mesh = new THREE.InstancedMesh(geo, mat, CLOUD_COUNT * PUFFS);
+    const geo = this.bag.geo(new THREE.IcosahedronGeometry(1, 2));
+    this.cloudMat = this.bag.mat(
+      new THREE.ShaderMaterial({
+        vertexShader: CLOUD_VERT,
+        fragmentShader: CLOUD_FRAG,
+        uniforms: {
+          uTopColor: { value: new THREE.Color(0xffffff) },
+          uBottomColor: { value: new THREE.Color(0xc5e4ff) },
+          uSunDir: { value: new THREE.Vector3(0.5, 0.92, 0.35).normalize() },
+          uSunColor: { value: new THREE.Color(0xfff5e4) },
+          uFogColor: { value: new THREE.Color(CONFIG.fogColor) },
+          uFogDensity: { value: CONFIG.fogDensity },
+        },
+        transparent: true,
+        depthWrite: true,
+      }),
+    );
+    this.mesh = new THREE.InstancedMesh(geo, this.cloudMat, CLOUD_COUNT * PUFFS);
     this.mesh.frustumCulled = false;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     const rng = mulberry32(hash2(3, 9, 202));
@@ -208,6 +320,23 @@ export class CloudField {
         this.puff[j + 3] = (4.5 + rng() * 4.5) * scale * (p === 2 ? 1.35 : 1);
       }
     }
+  }
+
+  updateLighting(
+    topColor: THREE.Color,
+    bottomColor: THREE.Color,
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    fogColor: THREE.Color,
+    fogDensity: number,
+  ): void {
+    const u = this.cloudMat.uniforms;
+    (u.uTopColor.value as THREE.Color).copy(topColor);
+    (u.uBottomColor.value as THREE.Color).copy(bottomColor);
+    (u.uSunDir.value as THREE.Vector3).copy(sunDir);
+    (u.uSunColor.value as THREE.Color).copy(sunColor);
+    (u.uFogColor.value as THREE.Color).copy(fogColor);
+    u.uFogDensity.value = fogDensity;
   }
 
   update(px: number, pz: number, t: number): void {
@@ -321,7 +450,7 @@ export class Collectibles {
     this.sState = new Uint8Array(sc);
     this.sKey = new Array<string>(sc).fill('');
     const starMat = this.bag.mat(
-      new THREE.MeshLambertMaterial({ color: 0xffd84d, emissive: 0xffb300, emissiveIntensity: 0.6, flatShading: true }),
+      new THREE.MeshLambertMaterial({ color: 0xffe055, emissive: 0xffb800, emissiveIntensity: 0.85, flatShading: true }),
     );
     this.starMesh = new THREE.InstancedMesh(this.bag.geo(createStarGeometry()), starMat, sc);
     this.starMesh.frustumCulled = false;
@@ -341,7 +470,7 @@ export class Collectibles {
     this.rKey = new Array<string>(rc).fill('');
     const ringGeo = this.bag.geo(new THREE.TorusGeometry(CONFIG.ringRadius, 0.55, 8, 28));
     const ringMat = this.bag.mat(
-      new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x444444, flatShading: true }),
+      new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x6b6b6b, emissiveIntensity: 0.85, flatShading: true }),
     );
     this.ringMesh = new THREE.InstancedMesh(ringGeo, ringMat, rc);
     this.ringMesh.frustumCulled = false;
@@ -632,8 +761,16 @@ export class Landmarks {
   private mesh(geo: THREE.BufferGeometry, mat: THREE.Material, parent: THREE.Object3D, x = 0, y = 0, z = 0): THREE.Mesh {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
+    m.castShadow = true;
+    m.receiveShadow = true;
     parent.add(m);
     return m;
+  }
+
+  getWaterfallBottom(out: THREE.Vector3): void {
+    const main = this.islands[0];
+    if (!main) return;
+    out.set(main.group.position.x + 19, main.group.position.y - 29, main.group.position.z);
   }
 
   private buildSpawnPad(): void {

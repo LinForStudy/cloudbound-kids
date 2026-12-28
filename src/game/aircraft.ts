@@ -28,10 +28,10 @@ export class Aircraft {
   readonly root = new THREE.Group();
   readonly marker = new THREE.Group();
   readonly trail: ParticlePool;
-  private readonly bodyMat = new THREE.MeshLambertMaterial({ color: 0x4aa8ff, flatShading: true });
-  private readonly wingMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
-  private readonly accentMat = new THREE.MeshLambertMaterial({ color: 0xffc93c, flatShading: true });
-  private readonly darkMat = new THREE.MeshLambertMaterial({ color: 0x3d405b, flatShading: true });
+  private readonly bodyMat = new THREE.MeshStandardMaterial({ color: 0x4aa8ff, roughness: 0.42, metalness: 0.12, flatShading: true });
+  private readonly wingMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.48, metalness: 0.08, flatShading: true });
+  private readonly accentMat = new THREE.MeshStandardMaterial({ color: 0xffc93c, roughness: 0.4, metalness: 0.14, flatShading: true });
+  private readonly darkMat = new THREE.MeshStandardMaterial({ color: 0x3d405b, roughness: 0.5, metalness: 0.15, flatShading: true });
   private readonly glassMat = new THREE.MeshPhongMaterial({
     color: 0xbfefff,
     specular: 0xffffff,
@@ -147,6 +147,8 @@ export class Aircraft {
   private add(parent: THREE.Object3D, g: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number): THREE.Mesh {
     const mesh = new THREE.Mesh(g, m);
     mesh.position.set(x, y, z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
     parent.add(mesh);
     return mesh;
   }
