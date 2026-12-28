@@ -468,9 +468,9 @@ export class HeroModel {
     this.posePivot.visible = !fp;
   }
 
-  /** 收集星星或穿环时的开心欢呼/轻快视觉桶滚 */
+  /** 收集星星或穿环时的开心欢呼一跃（防晕、不翻滚不回头） */
   triggerCelebrate(): void {
-    this.celebrateTimer = 0.65;
+    this.celebrateTimer = 0.55;
   }
 
   /** 将当前配饰对应的左右尾迹局部坐标写入输出向量（避免帧内分配） */
@@ -496,16 +496,15 @@ export class HeroModel {
     this.flightBlend = damp(this.flightBlend, targetBlend, 6, dt);
     const f = this.flightBlend;
 
-    // 欢呼 / 视觉桶滚
+    // 开心欢呼一跃：始终朝前飞，不做 180° 翻转或硬核滚转（防晕）
     this.celebrateTimer = Math.max(0, this.celebrateTimer - dt);
-    const cel = this.celebrateTimer > 0 ? 1 - this.celebrateTimer / 0.65 : 0;
-    const barrelRoll = this.celebrateTimer > 0 && f > 0.35 ? Math.sin(cel * Math.PI) * Math.PI * 2 * (cel < 0.5 ? cel : 1 - cel) : 0;
-    const cheerLift = this.celebrateTimer > 0 && f <= 0.35 ? Math.sin(cel * Math.PI) : 0;
+    const cel = this.celebrateTimer > 0 ? 1 - this.celebrateTimer / 0.55 : 0;
+    const cheer = this.celebrateTimer > 0 ? Math.sin(cel * Math.PI) : 0;
 
-    // 整体俯身倾角 + 悬停浮动 + 视觉转体（相机永不滚转）
-    this.posePivot.rotation.set(-f * Math.PI * 0.42, 0, barrelRoll);
-    this.posePivot.position.y = Math.sin(t * 3.2) * (0.18 * (1 - f) + 0.05 * f) + cheerLift * 0.35;
-    this.headGroup.rotation.x = f * Math.PI * 0.34;
+    // 整体俯身倾角 + 悬停浮动 + 欢呼轻跃（始终朝前、相机永不滚转）
+    this.posePivot.rotation.set(-f * Math.PI * 0.42 + cheer * 0.14, 0, 0);
+    this.posePivot.position.y = Math.sin(t * 3.2) * (0.18 * (1 - f) + 0.05 * f) + cheer * 0.45;
+    this.headGroup.rotation.x = f * Math.PI * 0.34 - cheer * 0.1;
 
     // 自然定时眨眼
     if (this.defaultFace.visible) {
@@ -530,11 +529,11 @@ export class HeroModel {
       }
     }
 
-    // 双臂：悬停微张轻摆 / 欢呼举手 → 平飞超人式前伸
+    // 双臂：悬停微张轻摆 → 平飞超人式前伸；收集星星时轻快上扬欢呼
     const armWave = Math.sin(t * 4.2) * 0.16 * (1 - f);
-    const cheerArm = cheerLift * 2.4;
-    this.leftArm.rotation.set(f * Math.PI * 0.92 + armWave + cheerArm, 0, -0.35 * (1 - f) - 0.12 * f - cheerLift * 0.3);
-    this.rightArm.rotation.set(f * Math.PI * 0.98 - armWave + cheerArm, 0, 0.35 * (1 - f) + 0.12 * f + cheerLift * 0.3);
+    const cheerArm = cheer * (1.8 * (1 - f) + 0.38 * f);
+    this.leftArm.rotation.set(f * Math.PI * 0.92 + armWave + cheerArm, 0, -0.35 * (1 - f) - 0.12 * f - cheer * 0.28);
+    this.rightArm.rotation.set(f * Math.PI * 0.98 - armWave + cheerArm, 0, 0.35 * (1 - f) + 0.12 * f + cheer * 0.28);
 
     // 双腿
     const kick = Math.sin(t * 5.2) * (0.28 * (1 - f) + 0.08 * f);
