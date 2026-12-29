@@ -184,6 +184,48 @@ export class AudioManager {
     this.tone(880, this.now, 0.07, 'sine', 0.1, 1320);
   }
 
+  /** 加速风环冲刺音 */
+  playBoost(step: number): void {
+    const t = this.now;
+    const base = 440 * Math.pow(1.06, step % 8);
+    this.noise(t, 0.35, 'bandpass', 900, 0.14, 2800);
+    this.tone(base, t, 0.25, 'triangle', 0.16, base * 1.5);
+    this.tone(base * 1.5, t + 0.05, 0.28, 'sine', 0.12, base * 2);
+  }
+
+  /** 戳破大气球：清脆啵声 + 渐高音阶 */
+  playPop(combo: number): void {
+    const t = this.now;
+    const notes = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66];
+    const f = notes[combo % notes.length];
+    this.tone(260, t, 0.08, 'sine', 0.22, 720);
+    this.tone(f, t + 0.04, 0.22, 'triangle', 0.16);
+    this.tone(f * 1.25, t + 0.09, 0.24, 'sine', 0.12);
+  }
+
+  /** 乘上升暖气流的风铃声 */
+  playUpdraft(): void {
+    const t = this.now;
+    this.noise(t, 0.4, 'bandpass', 700, 0.08, 1900);
+    [783.99, 987.77, 1174.66].forEach((f, i) => this.tone(f, t + i * 0.06, 0.28, 'sine', 0.09));
+  }
+
+  /** 快递投递成功音效 */
+  playDeliver(): void {
+    const t = this.now;
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => this.tone(f, t + i * 0.07, 0.35, 'triangle', 0.16));
+  }
+
+  /** 三星通关胜利号角 */
+  playVictory(stars: number): void {
+    const t = this.now;
+    const notes = stars >= 3 ? [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98] : [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((f, i) => {
+      this.tone(f, t + i * 0.09, 0.45, 'triangle', 0.16);
+      this.tone(f * 0.5, t + i * 0.09, 0.45, 'sine', 0.09);
+    });
+  }
+
   dispose(): void {
     if (this.ctx) {
       try {

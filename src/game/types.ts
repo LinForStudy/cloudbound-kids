@@ -86,6 +86,7 @@ export interface Livery {
   wing: number;
   accent: number;
   trail: number[];
+  unlockStars?: number;
 }
 
 export const LIVERIES: Livery[] = [
@@ -101,19 +102,30 @@ export const LIVERIES: Livery[] = [
     accent: 0x7b61ff,
     trail: [0xff6b6b, 0xffd93d, 0x6bcb77, 0x4d96ff, 0xc77dff],
   },
+  {
+    id: 'aurora',
+    name: '极光星尘',
+    emoji: '✨',
+    body: 0x7f6bff,
+    wing: 0xd9f7ff,
+    accent: 0x5ef2d6,
+    trail: [0x5ef2d6, 0x7aa2ff, 0xe08cff, 0xfff3a0],
+    unlockStars: 6,
+  },
 ];
 
 export type CraftMode = 'hero' | 'plane';
-export type AccessoryId = 'wings' | 'cape' | 'jetpack' | 'copter';
+export type AccessoryId = 'wings' | 'cape' | 'jetpack' | 'copter' | 'starCape';
 export type HeadgearId = 'short' | 'twintails' | 'goggles' | 'crown' | 'catears';
 export type PhotoTarget = 'face' | 'badge';
-export type CompanionId = 'none' | 'cloudDog' | 'dragon' | 'bee';
+export type CompanionId = 'none' | 'cloudDog' | 'dragon' | 'bee' | 'starWhale';
 export type SkyThemeId = 'day' | 'sunset' | 'night';
 
 export interface OptionItem<T extends string> {
   id: T;
   name: string;
   emoji: string;
+  unlockStars?: number;
 }
 
 export interface SkyThemeSpec {
@@ -204,6 +216,7 @@ export const COMPANIONS: OptionItem<CompanionId>[] = [
   { id: 'cloudDog', name: '云朵小狗', emoji: '☁️' },
   { id: 'dragon', name: '迷你飞龙', emoji: '🐉' },
   { id: 'bee', name: '小蜜蜂', emoji: '🐝' },
+  { id: 'starWhale', name: '星光小鲸', emoji: '🐋', unlockStars: 12 },
   { id: 'none', name: '独自飞', emoji: '🚫' },
 ];
 
@@ -212,7 +225,97 @@ export const ACCESSORIES: OptionItem<AccessoryId>[] = [
   { id: 'cape', name: '小披风', emoji: '🦸' },
   { id: 'jetpack', name: '喷气包', emoji: '🚀' },
   { id: 'copter', name: '竹蜻蜓', emoji: '🚁' },
+  { id: 'starCape', name: '金色星光披风', emoji: '👑', unlockStars: 9 },
 ];
+
+export type ChallengeId = 'rainbow-dash' | 'balloon-pop' | 'windmill-climb' | 'sky-delivery';
+
+export interface ChallengeSpec {
+  id: ChallengeId;
+  order: number;
+  name: string;
+  emoji: string;
+  summary: string;
+  targetCount: number;
+  twoStarSec: number;
+  threeStarSec: number;
+  portalColor: number;
+}
+
+export const CHALLENGES: ChallengeSpec[] = [
+  {
+    id: 'rainbow-dash',
+    order: 1,
+    name: '彩虹极速穿环',
+    emoji: '🌈',
+    summary: '穿越 8 道加速风环，冲过彩虹拱门！',
+    targetCount: 8,
+    twoStarSec: 45,
+    threeStarSec: 30,
+    portalColor: 0xff9f43,
+  },
+  {
+    id: 'balloon-pop',
+    order: 2,
+    name: '空中戳彩球',
+    emoji: '🎈',
+    summary: '撞破山谷上空 10 个飘浮的彩色大气球！',
+    targetCount: 10,
+    twoStarSec: 55,
+    threeStarSec: 38,
+    portalColor: 0xff6b9d,
+  },
+  {
+    id: 'windmill-climb',
+    order: 3,
+    name: '风车谷借风爬升',
+    emoji: '🍃',
+    summary: '乘风车谷上升暖气流，集齐 8 颗高空宝石星！',
+    targetCount: 8,
+    twoStarSec: 60,
+    threeStarSec: 42,
+    portalColor: 0x52e0a1,
+  },
+  {
+    id: 'sky-delivery',
+    order: 4,
+    name: '云端寻宝快递',
+    emoji: '🏝️',
+    summary: '带着云端包裹，完成 3 站高空投递点亮烟花！',
+    targetCount: 3,
+    twoStarSec: 75,
+    threeStarSec: 52,
+    portalColor: 0x5cc8ff,
+  },
+];
+
+export interface ChallengeRecord {
+  stars: number;
+  bestTime: number | null;
+}
+
+export type ChallengeSave = Record<ChallengeId, ChallengeRecord>;
+
+export interface ChallengeHudState {
+  activeId: ChallengeId | null;
+  name: string;
+  emoji: string;
+  progress: number;
+  target: number;
+  elapsed: number;
+  tip: string;
+}
+
+export interface ChallengeResult {
+  id: ChallengeId;
+  name: string;
+  emoji: string;
+  elapsed: number;
+  stars: number;
+  isNewBest: boolean;
+  totalStars: number;
+  newlyUnlocked: string[];
+}
 
 export const HEADGEARS: OptionItem<HeadgearId>[] = [
   { id: 'short', name: '元气短发', emoji: '👦' },

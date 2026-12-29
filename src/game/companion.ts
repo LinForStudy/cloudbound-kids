@@ -15,6 +15,9 @@ export class CompanionPet {
   private readonly beeGroup = new THREE.Group();
   private readonly beeLeftWing = new THREE.Group();
   private readonly beeRightWing = new THREE.Group();
+  private readonly whaleGroup = new THREE.Group();
+  private readonly whaleTail = new THREE.Group();
+  private readonly whaleHalo = new THREE.Group();
 
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
@@ -32,7 +35,8 @@ export class CompanionPet {
     this.buildCloudDog();
     this.buildDragon();
     this.buildBee();
-    this.bodyPivot.add(this.dogGroup, this.dragonGroup, this.beeGroup);
+    this.buildStarWhale();
+    this.bodyPivot.add(this.dogGroup, this.dragonGroup, this.beeGroup, this.whaleGroup);
     this.setKind('cloudDog');
   }
 
@@ -181,12 +185,64 @@ export class CompanionPet {
     this.beeGroup.add(this.beeLeftWing, this.beeRightWing);
   }
 
+  private buildStarWhale(): void {
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0x62b6ff,
+      emissive: 0x2d6cdf,
+      emissiveIntensity: 0.35,
+      roughness: 0.38,
+      metalness: 0.12,
+    });
+    const bellyMat = this.mat(0xeef8ff, 0.55);
+    const starMat = new THREE.MeshStandardMaterial({
+      color: 0xffe066,
+      emissive: 0xffb703,
+      emissiveIntensity: 0.7,
+      roughness: 0.25,
+    });
+    const darkMat = this.mat(0x1f2544, 0.3);
+    const blushMat = this.mat(0xff9ebb, 0.65);
+    this.materials.push(bodyMat, starMat);
+
+    const sphereGeo = this.geo(new THREE.SphereGeometry(0.45, 16, 12));
+    this.add(this.whaleGroup, sphereGeo, bodyMat, 0, 0, 0).scale.set(1.05, 0.92, 1.85);
+    this.add(this.whaleGroup, sphereGeo, bellyMat, 0, -0.14, -0.05).scale.set(0.88, 0.68, 1.55);
+
+    const finGeo = this.geo(new THREE.BoxGeometry(0.48, 0.08, 0.28));
+    const eyeGeo = this.geo(new THREE.SphereGeometry(0.065, 8, 6));
+    const cheekGeo = this.geo(new THREE.SphereGeometry(0.075, 8, 6));
+    for (const side of [-1, 1]) {
+      const fin = this.add(this.whaleGroup, finGeo, bodyMat, side * 0.52, -0.12, -0.15);
+      fin.rotation.z = side * -0.4;
+      this.add(this.whaleGroup, eyeGeo, darkMat, side * 0.34, 0.08, -0.62);
+      this.add(this.whaleGroup, cheekGeo, blushMat, side * 0.39, -0.04, -0.52).scale.set(0.6, 0.7, 1.1);
+    }
+
+    this.whaleTail.position.set(0, 0.04, 0.85);
+    const flukeGeo = this.geo(new THREE.BoxGeometry(0.54, 0.08, 0.32));
+    for (const side of [-1, 1]) {
+      const f = this.add(this.whaleTail, flukeGeo, bodyMat, side * 0.24, 0, 0.14);
+      f.rotation.y = side * 0.45;
+    }
+    this.whaleGroup.add(this.whaleTail);
+
+    // 头顶环绕星光小皇冠
+    const starGeo = this.geo(new THREE.OctahedronGeometry(0.11, 0));
+    this.whaleHalo.position.set(0, 0.52, -0.2);
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      this.add(this.whaleHalo, starGeo, starMat, Math.cos(a) * 0.36, 0, Math.sin(a) * 0.36);
+    }
+    this.whaleGroup.add(this.whaleHalo);
+  }
+
   setKind(kind: CompanionId): void {
     this.kind = kind;
     this.root.visible = kind !== 'none';
     this.dogGroup.visible = kind === 'cloudDog';
     this.dragonGroup.visible = kind === 'dragon';
     this.beeGroup.visible = kind === 'bee';
+    this.whaleGroup.visible = kind === 'starWhale';
   }
 
   snap(): void {
@@ -246,6 +302,9 @@ export class CompanionPet {
       const buzz = Math.sin(t * 36) * 0.65;
       this.beeLeftWing.rotation.z = 0.25 + buzz;
       this.beeRightWing.rotation.z = -0.25 - buzz;
+    } else if (this.kind === 'starWhale') {
+      this.whaleTail.rotation.x = Math.sin(t * (5.2 + speed01 * 5)) * 0.38;
+      this.whaleHalo.rotation.y = t * 2.2;
     }
   }
 

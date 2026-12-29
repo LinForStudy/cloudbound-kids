@@ -21,6 +21,8 @@ export class HeroModel {
   private readonly capeGroup = new THREE.Group();
   private readonly capeMid = new THREE.Group();
   private readonly capeTip = new THREE.Group();
+  private readonly starCapeDecor = new THREE.Group();
+  private readonly capeMeshes: THREE.Mesh[] = [];
   private readonly jetpackGroup = new THREE.Group();
   private readonly flameLeft: THREE.Mesh;
   private readonly flameRight: THREE.Mesh;
@@ -55,6 +57,13 @@ export class HeroModel {
   private readonly whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0.04 });
   private readonly blushMat = new THREE.MeshStandardMaterial({ color: 0xff8fa3, roughness: 0.78, metalness: 0 });
   private readonly goldMat = new THREE.MeshStandardMaterial({ color: 0xffd166, roughness: 0.25, metalness: 0.68 });
+  private readonly starCapeMat = new THREE.MeshStandardMaterial({
+    color: 0xffd54f,
+    emissive: 0xff9f1c,
+    emissiveIntensity: 0.45,
+    roughness: 0.28,
+    metalness: 0.55,
+  });
   private readonly lensMat = new THREE.MeshStandardMaterial({ color: 0x7ce8ff, roughness: 0.12, metalness: 0.25 });
   private readonly coreMat = new THREE.MeshBasicMaterial({ color: 0x7ce8ff });
   private readonly flameMat = new THREE.MeshBasicMaterial({ color: 0x7ce8ff, transparent: true, opacity: 0.85 });
@@ -317,17 +326,25 @@ export class HeroModel {
     this.add(this.capeGroup, claspGeo, this.goldMat, 0.45, 0, 0.06);
 
     const topGeo = this.geo(new THREE.BoxGeometry(1.24, 0.72, 0.09));
-    this.add(this.capeGroup, topGeo, this.accentMat, 0, -0.32, 0.1);
+    this.capeMeshes.push(this.add(this.capeGroup, topGeo, this.accentMat, 0, -0.32, 0.1));
     this.capeMid.position.set(0, -0.68, 0.1);
     this.capeGroup.add(this.capeMid);
     const midGeo = this.geo(new THREE.BoxGeometry(1.48, 0.78, 0.08));
-    this.add(this.capeMid, midGeo, this.accentMat, 0, -0.38, 0);
+    this.capeMeshes.push(this.add(this.capeMid, midGeo, this.accentMat, 0, -0.38, 0));
     this.capeTip.position.set(0, -0.76, 0);
     this.capeMid.add(this.capeTip);
     const tipGeo = this.geo(new THREE.BoxGeometry(1.7, 0.62, 0.075));
-    this.add(this.capeTip, tipGeo, this.accentMat, 0, -0.31, 0);
+    this.capeMeshes.push(this.add(this.capeTip, tipGeo, this.accentMat, 0, -0.31, 0));
     const trimGeo = this.geo(new THREE.BoxGeometry(1.74, 0.16, 0.085));
     this.add(this.capeTip, trimGeo, this.goldMat, 0, -0.64, 0);
+
+    // 金色星光披风专属星芒点缀
+    const starGemGeo = this.geo(new THREE.OctahedronGeometry(0.14, 0));
+    this.add(this.starCapeDecor, starGemGeo, this.coreMat, 0, -0.35, 0.08).scale.set(1.2, 1.2, 0.4);
+    this.add(this.starCapeDecor, starGemGeo, this.whiteMat, -0.44, -0.55, 0.08).scale.set(0.85, 0.85, 0.4);
+    this.add(this.starCapeDecor, starGemGeo, this.whiteMat, 0.44, -0.55, 0.08).scale.set(0.85, 0.85, 0.4);
+    this.capeMid.add(this.starCapeDecor);
+    this.starCapeDecor.visible = false;
   }
 
   private buildJetpack(): [THREE.Mesh, THREE.Mesh] {
@@ -398,7 +415,11 @@ export class HeroModel {
     this.suitMat.color.setHex(cfg.suit);
     this.accentMat.color.setHex(cfg.accent);
     this.wingsGroup.visible = cfg.accessory === 'wings';
-    this.capeGroup.visible = cfg.accessory === 'cape';
+    const isStarCape = cfg.accessory === 'starCape';
+    this.capeGroup.visible = cfg.accessory === 'cape' || isStarCape;
+    this.starCapeDecor.visible = isStarCape;
+    const capeMat = isStarCape ? this.starCapeMat : this.accentMat;
+    for (const m of this.capeMeshes) m.material = capeMat;
     this.jetpackGroup.visible = cfg.accessory === 'jetpack';
     this.copterGroup.visible = cfg.accessory === 'copter';
     for (const [id, group] of Object.entries(this.headgearGroups) as [HeadgearId, THREE.Group][]) {
@@ -481,7 +502,7 @@ export class HeroModel {
     } else if (this.accessory === 'jetpack') {
       left.set(-0.38, -0.35, 1.55);
       right.set(0.38, -0.35, 1.55);
-    } else if (this.accessory === 'cape') {
+    } else if (this.accessory === 'cape' || this.accessory === 'starCape') {
       left.set(-0.75, -0.1, 1.85);
       right.set(0.75, -0.1, 1.85);
     } else {
@@ -581,6 +602,7 @@ export class HeroModel {
       this.whiteMat,
       this.blushMat,
       this.goldMat,
+      this.starCapeMat,
       this.lensMat,
       this.coreMat,
       this.flameMat,

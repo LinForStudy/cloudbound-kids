@@ -4,7 +4,12 @@ import {
   ACCESSORIES,
   AccessoryId,
   AvatarConfig,
+  CHALLENGES,
   COMPANIONS,
+  ChallengeHudState,
+  ChallengeId,
+  ChallengeResult,
+  ChallengeSave,
   CompanionId,
   CraftMode,
   HEADGEARS,
@@ -37,6 +42,9 @@ export interface HudCallbacks {
   onSelectLivery(id: string): void;
   onUpdateAvatar(patch: Partial<AvatarConfig>): void;
   onResetAvatar(): void;
+  onStartChallenge(id: ChallengeId): void;
+  onRetryChallenge(): void;
+  onExitChallenge(): void;
   onSensitivity(v: number): void;
   onUiClick(): void;
 }
@@ -109,8 +117,25 @@ export class HudOverlay {
   private readonly mouseBtn: BigButton;
   private readonly skyBtn: BigButton;
   private readonly mapBtn: BigButton;
+  private readonly challengeBtn: BigButton;
   private readonly liveryBtn: BigButton;
   private readonly mapPanel: HTMLDivElement;
+  private readonly challengePanel: HTMLDivElement;
+  private readonly challengeTotalEl: HTMLDivElement;
+  private readonly challengeRows = new Map<ChallengeId, { stars: HTMLSpanElement; meta: HTMLSpanElement }>();
+  private readonly rewardChips: Array<{ need: number; el: HTMLSpanElement }> = [];
+  private readonly missionBar: HTMLDivElement;
+  private readonly missionTitle: HTMLSpanElement;
+  private readonly missionProg: HTMLSpanElement;
+  private readonly missionTime: HTMLSpanElement;
+  private readonly missionTip: HTMLDivElement;
+  private readonly victoryOverlay: HTMLDivElement;
+  private readonly victoryStars: HTMLDivElement;
+  private readonly victoryTitle: HTMLHeadingElement;
+  private readonly victoryMeta: HTMLParagraphElement;
+  private readonly victoryUnlock: HTMLDivElement;
+  private readonly victoryNextBtn: HTMLButtonElement;
+  private lastVictoryId: ChallengeId | null = null;
   private readonly drawer: HTMLDivElement;
   private readonly windshield: HTMLDivElement;
   private readonly crosshair: HTMLDivElement;
@@ -183,6 +208,7 @@ export class HudOverlay {
     const homeBtn = this.button('🏠', '回出发台', () => cb.onReset());
     const stabBtn = this.button('🫧', '回正 R', () => cb.onStabilize());
     this.mapBtn = this.button('🗺️', '地标', () => this.togglePanel('map'));
+    this.challengeBtn = this.button('🏆', '闯关', () => this.togglePanel('challenge'));
     this.liveryBtn = this.button('🎨', '装扮', () => this.togglePanel('drawer'));
     this.skyBtn = this.button('☀️', '晴空', () => cb.onCycleSky());
     const snapBtn = this.button('📸', '拍照', () => cb.onSnapshot());
@@ -193,6 +219,7 @@ export class HudOverlay {
       homeBtn.btn,
       stabBtn.btn,
       this.mapBtn.btn,
+      this.challengeBtn.btn,
       this.liveryBtn.btn,
       this.skyBtn.btn,
       snapBtn.btn,
@@ -204,6 +231,109 @@ export class HudOverlay {
     this.mapPanel = el('div', 'panel map-panel hidden');
     this.mapPanel.append(el('div', 'panel-title', '🧭 地标指南针'));
     this.root.append(this.mapPanel);
+
+    // 冒险闯关面板
+    this.challengePanel = el('div', 'panel challenge-panel hidden');
+    this.challengePanel.append(el('div', 'panel-title', '🏆 云端闯关大冒险'));
+    this.challengeTotalEl = el('div', 'challenge-summary', '累计闯关星：0 / 12 ⭐');
+    const rewardRow = el('div', 'reward-row');
+    for (const [need, label] of [
+      [6, '6★ ✨极光尾迹'],
+      [9, '9★ 👑星光披风'],
+      [12, '12★ 🐋星光小鲸'],
+    ] as const) {
+      const chip = el('span', 'reward-chip', label);
+      this.rewardChips.push({ need, el: chip });
+      rewardRow.append(chip);
+    }
+    this.challengePanel.append(this.challengeTotalEl, rewardRow);
+
+    for (const spec of CHALLENGES) {
+      const card = el('div', 'challenge-card');
+      const head = el('div', 'challenge-head');
+      const name = el('span', 'challenge-name', `${spec.emoji} ${spec.order}. ${spec.name}`);
+      const stars = el('span', 'challenge-stars', '☆☆☆');
+      head.append(name, stars);
+      const desc = el('div', 'challenge-desc', spec.summary);
+      const foot = el('div', 'challenge-foot');
+      const meta = el('span', 'challenge-meta', '未挑战');
+      const goBtn = el('button', 'challenge-go', '出发 🚀');
+      goBtn.type = 'button';
+      this.noFocus(goBtn);
+      goBtn.addEventListener('click', () => {
+        cb.onUiClick();
+        cb.onStartChallenge(spec.id);
+      });
+      foot.append(meta, goBtn);
+      card.append(head, desc, foot);
+      this.challengeRows.set(spec.id, { stars, meta });
+      this.challengePanel.append(card);
+    }
+    this.root.append(this.challengePanel);
+
+    // 闯关进行中顶部任务条
+    this.missionBar = el('div', 'mission-bar hidden');
+    const mTop = el('div', 'mission-top');
+    this.missionTitle = el('span', 'mission-title', '');
+    this.missionProg = el('span', 'mission-prog', '');
+    this.missionTime = el('span', 'mission-time', '');
+    const mRetry = el('button', 'mission-btn', '重玩');
+    mRetry.type = 'button';
+    this.noFocus(mRetry);
+    mRetry.addEventListener('click', () => {
+      cb.onUiClick();
+      cb.onRetryChallenge();
+    });
+    const mExit = el('button', 'mission-btn secondary', '退出');
+    mExit.type = 'button';
+    this.noFocus(mExit);
+    mExit.addEventListener('click', () => {
+      cb.onUiClick();
+      cb.onExitChallenge();
+    });
+    mTop.append(this.missionTitle, this.missionProg, this.missionTime, mRetry, mExit);
+    this.missionTip = el('div', 'mission-tip', '');
+    this.missionBar.append(mTop, this.missionTip);
+    this.root.append(this.missionBar);
+
+    // 三星通关结算弹窗
+    this.victoryOverlay = el('div', 'victory hidden');
+    const vCard = el('div', 'victory-card');
+    this.victoryStars = el('div', 'victory-stars', '⭐⭐⭐');
+    this.victoryTitle = el('h2', '', '闯关成功！');
+    this.victoryMeta = el('p', 'victory-meta', '');
+    this.victoryUnlock = el('div', 'victory-unlock hidden', '');
+    const vActions = el('div', 'victory-actions');
+    this.victoryNextBtn = el('button', 'victory-btn primary', '下一关 🚀');
+    this.victoryNextBtn.type = 'button';
+    this.noFocus(this.victoryNextBtn);
+    this.victoryNextBtn.addEventListener('click', () => {
+      cb.onUiClick();
+      const idx = CHALLENGES.findIndex((c) => c.id === this.lastVictoryId);
+      const next = CHALLENGES[(idx + 1) % CHALLENGES.length];
+      this.hideVictory();
+      cb.onStartChallenge(next.id);
+    });
+    const vAgain = el('button', 'victory-btn', '再刷一次');
+    vAgain.type = 'button';
+    this.noFocus(vAgain);
+    vAgain.addEventListener('click', () => {
+      cb.onUiClick();
+      const id = this.lastVictoryId;
+      this.hideVictory();
+      if (id) cb.onStartChallenge(id);
+    });
+    const vFree = el('button', 'victory-btn', '继续自由飞');
+    vFree.type = 'button';
+    this.noFocus(vFree);
+    vFree.addEventListener('click', () => {
+      cb.onUiClick();
+      this.hideVictory();
+    });
+    vActions.append(this.victoryNextBtn, vAgain, vFree);
+    vCard.append(this.victoryStars, this.victoryTitle, this.victoryMeta, this.victoryUnlock, vActions);
+    this.victoryOverlay.append(vCard);
+    this.root.append(this.victoryOverlay);
 
     // 装扮抽屉（角色自定义 + 小飞机切换）
     this.drawer = el('div', 'panel drawer hidden');
@@ -523,16 +653,109 @@ export class HudOverlay {
     return { btn, icon: i, label: l };
   }
 
-  private togglePanel(which: 'map' | 'drawer'): void {
+  private togglePanel(which: 'map' | 'drawer' | 'challenge'): void {
     const wasDrawerOpen = !this.drawer.classList.contains('hidden');
-    const target = which === 'map' ? this.mapPanel : this.drawer;
-    const other = which === 'map' ? this.drawer : this.mapPanel;
-    other.classList.add('hidden');
-    target.classList.toggle('hidden');
+    const panels: Array<['map' | 'drawer' | 'challenge', HTMLDivElement]> = [
+      ['map', this.mapPanel],
+      ['drawer', this.drawer],
+      ['challenge', this.challengePanel],
+    ];
+    for (const [key, panel] of panels) {
+      if (key === which) panel.classList.toggle('hidden');
+      else panel.classList.add('hidden');
+    }
     const isDrawerOpen = !this.drawer.classList.contains('hidden');
     this.mapBtn.btn.classList.toggle('active', !this.mapPanel.classList.contains('hidden'));
+    this.challengeBtn.btn.classList.toggle('active', !this.challengePanel.classList.contains('hidden'));
     this.liveryBtn.btn.classList.toggle('active', isDrawerOpen);
     if (isDrawerOpen !== wasDrawerOpen) this.cb.onDrawerToggle(isDrawerOpen);
+  }
+
+  closePanels(): void {
+    const wasDrawerOpen = !this.drawer.classList.contains('hidden');
+    this.mapPanel.classList.add('hidden');
+    this.challengePanel.classList.add('hidden');
+    this.drawer.classList.add('hidden');
+    this.mapBtn.btn.classList.remove('active');
+    this.challengeBtn.btn.classList.remove('active');
+    this.liveryBtn.btn.classList.remove('active');
+    if (wasDrawerOpen) this.cb.onDrawerToggle(false);
+  }
+
+  setChallengeProgress(save: ChallengeSave, totalStars: number): void {
+    this.challengeTotalEl.textContent = `累计闯关星：${totalStars} / ${CHALLENGES.length * 3} ⭐`;
+    for (const r of this.rewardChips) {
+      r.el.classList.toggle('unlocked', totalStars >= r.need);
+    }
+    for (const spec of CHALLENGES) {
+      const row = this.challengeRows.get(spec.id);
+      if (!row) continue;
+      const rec = save[spec.id];
+      const s = rec?.stars ?? 0;
+      row.stars.textContent = '⭐'.repeat(s) + '☆'.repeat(3 - s);
+      row.meta.textContent = rec?.bestTime != null ? `最快 ${rec.bestTime.toFixed(1)} 秒` : '飞进光柱或点出发开玩';
+    }
+    // 同步装扮抽屉中的阶梯解锁状态
+    for (const item of ACCESSORIES) {
+      const b = this.accBtns.get(item.id);
+      if (!b || !item.unlockStars) continue;
+      const locked = totalStars < item.unlockStars;
+      b.classList.toggle('locked', locked);
+      b.textContent = locked ? `🔒 ${item.unlockStars}★ ${item.name}` : `${item.emoji} ${item.name}`;
+    }
+    for (const item of COMPANIONS) {
+      const b = this.petBtns.get(item.id);
+      if (!b || !item.unlockStars) continue;
+      const locked = totalStars < item.unlockStars;
+      b.classList.toggle('locked', locked);
+      b.textContent = locked ? `🔒 ${item.unlockStars}★ ${item.name}` : `${item.emoji} ${item.name}`;
+    }
+    for (const item of LIVERIES) {
+      if (!item.unlockStars) continue;
+      const locked = totalStars < item.unlockStars;
+      const tb = this.trailBtns.get(item.id);
+      if (tb) {
+        tb.classList.toggle('locked', locked);
+        tb.textContent = locked ? `🔒 ${item.unlockStars}★ ${item.name}` : `${item.emoji} ${item.name}`;
+      }
+      const sw = this.swatches.get(item.id);
+      if (sw) {
+        sw.classList.toggle('locked', locked);
+        const nameEl = sw.querySelector('.swatch-name');
+        if (nameEl) nameEl.textContent = locked ? `🔒 ${item.unlockStars}★ ${item.name}` : `${item.emoji} ${item.name}`;
+      }
+    }
+  }
+
+  setChallengeHud(state: ChallengeHudState): void {
+    const active = state.activeId !== null;
+    this.root.classList.toggle('in-challenge', active);
+    this.missionBar.classList.toggle('hidden', !active);
+    if (!active) return;
+    this.missionTitle.textContent = `${state.emoji} ${state.name}`;
+    this.missionProg.textContent = `${state.progress} / ${state.target}`;
+    this.missionTime.textContent = `⏱ ${state.elapsed.toFixed(1)}s`;
+    this.missionTip.textContent = state.tip;
+  }
+
+  showVictory(res: ChallengeResult): void {
+    this.lastVictoryId = res.id;
+    this.victoryStars.textContent = '⭐'.repeat(res.stars) + '☆'.repeat(3 - res.stars);
+    this.victoryTitle.textContent = `${res.emoji} ${res.name} 通关！`;
+    this.victoryMeta.textContent = `用时 ${res.elapsed.toFixed(1)} 秒 · 累计闯关星 ${res.totalStars} / 12 ⭐${res.isNewBest ? ' · 新纪录！' : ''}`;
+    if (res.newlyUnlocked.length > 0) {
+      this.victoryUnlock.textContent = `🎁 新解锁：${res.newlyUnlocked.join('、')}`;
+      this.victoryUnlock.classList.remove('hidden');
+    } else {
+      this.victoryUnlock.classList.add('hidden');
+    }
+    const idx = CHALLENGES.findIndex((c) => c.id === res.id);
+    this.victoryNextBtn.textContent = idx < CHALLENGES.length - 1 ? '下一关 🚀' : '再闯第 1 关 🚀';
+    this.victoryOverlay.classList.remove('hidden');
+  }
+
+  hideVictory(): void {
+    this.victoryOverlay.classList.add('hidden');
   }
 
   setDemoMode(on: boolean, capture = false): void {

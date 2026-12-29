@@ -264,6 +264,22 @@ export class FlightController {
     this.enforceGround(dt);
   }
 
+  /** 加速风环：柔和向前冲刺（最高 1.32 倍极速，不突兀） */
+  applyBoost(impulse: number): void {
+    const cap = CONFIG.maxSpeed * 1.32;
+    this.speed = Math.min(cap, Math.max(this.speed + impulse, CONFIG.maxSpeed * 0.85));
+    this.velocity.addScaledVector(this.forward, impulse * 0.7);
+  }
+
+  /** 上升暖气流：在风车谷气柱内柔和托举上升 */
+  applyUpdraft(targetVy: number, dt: number): void {
+    const blend = 1 - Math.exp(-3.6 * dt);
+    if (this.velocity.y < targetVy) {
+      this.velocity.y += (targetVy - this.velocity.y) * blend;
+    }
+    this.position.y += targetVy * 0.25 * dt;
+  }
+
   /**
    * 防穿地与高度托底：aircraft.y >= max(terrainY, waterY) + minClearance。
    * 地面：沿坡面法线柔和弹开；水面：柔和溅水托底。

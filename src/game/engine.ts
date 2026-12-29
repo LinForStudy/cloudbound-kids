@@ -3,8 +3,13 @@ import * as THREE from 'three';
 import {
   ACCESSORIES,
   AvatarConfig,
+  CHALLENGES,
   COMPANIONS,
   CONFIG,
+  ChallengeId,
+  ChallengeResult,
+  ChallengeSave,
+  ChallengeSpec,
   ControlState,
   CraftMode,
   DEFAULT_AVATAR,
@@ -26,6 +31,7 @@ import { ChunkManager } from './chunks';
 import { CloudField, Collectibles, Landmarks, RingKind, Vegetation } from './landmarks';
 import { Aircraft } from './aircraft';
 import { Atmosphere } from './atmosphere';
+import { ChallengeManager } from './challenges';
 import { CompanionPet } from './companion';
 import { FlightController, InputAction, InputController } from './controller';
 import { DEMO_DURATION, DemoActions, DemoDirector } from './demo';
@@ -36,6 +42,37 @@ import { SITES, getTerrainHeight } from './noise';
 import { HudOverlay } from '../ui/HudOverlay';
 
 const SETTINGS_KEY = 'cloudbound-kids-settings-v1';
+const CHALLENGES_KEY = 'cloudbound-kids-challenges-v1';
+
+function emptyChallengeSave(): ChallengeSave {
+  return {
+    'rainbow-dash': { stars: 0, bestTime: null },
+    'balloon-pop': { stars: 0, bestTime: null },
+    'windmill-climb': { stars: 0, bestTime: null },
+    'sky-delivery': { stars: 0, bestTime: null },
+  };
+}
+
+function loadChallengeSave(): ChallengeSave {
+  const def = emptyChallengeSave();
+  try {
+    const raw = localStorage.getItem(CHALLENGES_KEY);
+    if (!raw) return def;
+    const parsed = JSON.parse(raw) as Partial<ChallengeSave>;
+    for (const c of CHALLENGES) {
+      const rec = parsed[c.id];
+      if (rec && typeof rec.stars === 'number') {
+        def[c.id] = {
+          stars: clamp(Math.floor(rec.stars), 0, 3),
+          bestTime: typeof rec.bestTime === 'number' && Number.isFinite(rec.bestTime) ? rec.bestTime : null,
+        };
+      }
+    }
+    return def;
+  } catch {
+    return def;
+  }
+}
 
 function loadSettings(): Settings {
   const def: Settings = {
@@ -131,6 +168,7 @@ export class GameEngine {
   private readonly landmarks: Landmarks;
   private readonly aircraft: Aircraft;
   private readonly atmosphere: Atmosphere;
+  private readonly challenges: ChallengeManager;
   private readonly pet = new CompanionPet();
   private readonly input: InputController;
   private readonly flight = new FlightController();
@@ -164,6 +202,7 @@ export class GameEngine {
   private readonly bumpColors = [0xffffff, 0xfff3c4].map((c) => new THREE.Color(c));
   private readonly hintViews: LandmarkHintView[];
   private settings: Settings;
+  private challengeSave: ChallengeSave;
   private pendingSnapshot = false;
   private started = false;
   private disposed = false;
@@ -185,6 +224,7 @@ export class GameEngine {
 
   constructor(private readonly container: HTMLElement) {
     this.settings = loadSettings();
+    this.challengeSave = loadChallengeSave();
     const params = new URLSearchParams(window.location.search);
     this.captureMode = params.get('demo') === 'capture';
     this.renderer = new THREE.WebGLRenderer({
@@ -257,6 +297,36 @@ export class GameEngine {
     this.landmarks = new Landmarks();
     this.aircraft = new Aircraft();
     this.atmosphere = new Atmosphere();
+    this.challenges = new ChallengeManager({
+      onPortalEnter: (id) => this.startChallenge(id, false),
+      onBoost: (x, y, z, step) => {
+        this.audio.playBoost(step);
+        this.aircraft.triggerCelebrate();
+        this.pet.celebrate();
+        this.burst(x, y, z, 52, this.palette, 13, 1.2, 2);
+      },
+      onPop: (x, y, z, combo) => {
+        this.audio.playPop(combo);
+        this.aircraft.triggerCelebrate();
+        this.pet.celebrate();
+        this.burst(x, y, z, 48, this.palette, 12, 1.2, 3);
+      },
+      onGem: (x, y, z, step) => {
+        this.audio.playCollect(step);
+        this.aircraft.triggerCelebrate();
+        this.pet.celebrate();
+        this.burst(x, y, z, 38, this.palette, 11, 1.1, 2);
+      },
+      onDeliver: (x, y, z, step) => {
+        this.audio.playDeliver();
+        this.aircraft.triggerCelebrate();
+        this.pet.celebrate();
+        this.burst(x, y, z, 95, this.palette, 15, 1.5, 4);
+        this.hud.toast(`📦 第 ${step} 站投递成功！`);
+      },
+      onUpdraft: () => this.audio.playUpdraft(),
+      onComplete: (spec, elapsed, stars) => this.handleChallengeComplete(spec, elapsed, stars),
+    });
     this.confetti = new ParticlePool(900, { gravity: 7, drag: 1.6, holdAlpha: true });
     this.scene.add(
       this.chunks.group,
@@ -265,6 +335,7 @@ export class GameEngine {
       this.clouds.mesh,
       this.landmarks.group,
       this.atmosphere.group,
+      this.challenges.group,
       this.aircraft.root,
       this.aircraft.marker,
       this.aircraft.trail.points,
@@ -292,6 +363,12 @@ export class GameEngine {
       onSelectLivery: (id) => this.selectLivery(id),
       onUpdateAvatar: (patch) => this.updateAvatar(patch),
       onResetAvatar: () => this.resetAvatar(),
+      onStartChallenge: (id) => this.startChallenge(id, true),
+      onRetryChallenge: () => {
+        const id = this.challenges.activeId;
+        if (id) this.startChallenge(id, true);
+      },
+      onExitChallenge: () => this.exitChallenge(),
       onSensitivity: (v) => {
         this.settings.sensitivity = v;
         this.saveSettings();
@@ -309,6 +386,7 @@ export class GameEngine {
     this.applyAvatar(this.settings.avatar);
     this.applyCraftMode(this.settings.craftMode);
     this.applySkyTheme(this.currentSkyTheme(), true);
+    this.hud.setChallengeProgress(this.challengeSave, this.totalChallengeStars());
 
     this.resetToSpawn(true);
     window.addEventListener('resize', this.handleResize);
@@ -557,7 +635,105 @@ export class GameEngine {
     this.hud.setCraftMode(mode);
   }
 
+  private totalChallengeStars(): number {
+    return CHALLENGES.reduce((sum, c) => sum + (this.challengeSave[c.id]?.stars ?? 0), 0);
+  }
+
+  private saveChallenges(): void {
+    try {
+      localStorage.setItem(CHALLENGES_KEY, JSON.stringify(this.challengeSave));
+    } catch {
+      /* 隐私模式下忽略 */
+    }
+  }
+
+  private startChallenge(id: ChallengeId, teleport: boolean): void {
+    if (!this.started) this.start();
+    if (this.demo.active) this.stopDemo();
+    const pose = this.challenges.start(id);
+    if (teleport) {
+      this.flight.reset(pose.x, pose.y, pose.z, pose.yaw);
+      this.flight.applyBoost(12);
+      this.prevPos.copy(this.flight.position);
+      this.chunks.update(pose.x, pose.z, true);
+      this.rig.snap();
+      this.pet.snap();
+      this.input.discardLook();
+    }
+    const spec = CHALLENGES.find((c) => c.id === id);
+    this.audio.playTakeoff();
+    this.hud.closePanels();
+    this.hud.hideVictory();
+    this.hud.setChallengeHud(this.challenges.hudState);
+    if (spec) this.hud.toast(`${spec.emoji} 开始挑战：${spec.name}！`);
+  }
+
+  private exitChallenge(): void {
+    if (!this.challenges.isActive) return;
+    this.challenges.stop();
+    this.hud.setChallengeHud(this.challenges.hudState);
+    this.audio.playWhoosh();
+    this.hud.toast('已回到自由飞行 ✈️');
+  }
+
+  private handleChallengeComplete(spec: ChallengeSpec, elapsed: number, stars: number): void {
+    const prevTotal = this.totalChallengeStars();
+    const rec = this.challengeSave[spec.id];
+    const isNewBest = stars > rec.stars || rec.bestTime === null || elapsed < rec.bestTime;
+    if (stars > rec.stars) rec.stars = stars;
+    if (rec.bestTime === null || elapsed < rec.bestTime) rec.bestTime = elapsed;
+    this.saveChallenges();
+
+    const totalStars = this.totalChallengeStars();
+    const newlyUnlocked: string[] = [];
+    if (prevTotal < 6 && totalStars >= 6) newlyUnlocked.push('✨ 限定尾迹/涂装「极光星尘」');
+    if (prevTotal < 9 && totalStars >= 9) newlyUnlocked.push('👑 限定配饰「金色星光披风」');
+    if (prevTotal < 12 && totalStars >= 12) newlyUnlocked.push('🐋 隐藏萌宠「星光小鲸」');
+
+    const p = this.flight.position;
+    this.burst(p.x, p.y + 2, p.z, 150, this.palette, 16, 1.8, 4);
+    this.audio.playVictory(stars);
+    this.aircraft.triggerCelebrate();
+    this.pet.celebrate();
+    this.hud.setChallengeHud(this.challenges.hudState);
+    this.hud.setChallengeProgress(this.challengeSave, totalStars);
+
+    const result: ChallengeResult = {
+      id: spec.id,
+      name: spec.name,
+      emoji: spec.emoji,
+      elapsed,
+      stars,
+      isNewBest,
+      totalStars,
+      newlyUnlocked,
+    };
+    this.hud.showVictory(result);
+  }
+
   private updateAvatar(patch: Partial<AvatarConfig>): void {
+    const total = this.totalChallengeStars();
+    if (patch.accessory) {
+      const item = ACCESSORIES.find((a) => a.id === patch.accessory);
+      if (item?.unlockStars && total < item.unlockStars) {
+        this.hud.toast(`🔒 需要累计 ${item.unlockStars} 颗闯关星解锁「${item.name}」（当前 ${total}★）`);
+        return;
+      }
+    }
+    if (patch.companion) {
+      const item = COMPANIONS.find((c) => c.id === patch.companion);
+      if (item?.unlockStars && total < item.unlockStars) {
+        this.hud.toast(`🔒 需要累计 ${item.unlockStars} 颗闯关星解锁「${item.name}」（当前 ${total}★）`);
+        return;
+      }
+    }
+    if (patch.trailId) {
+      const item = LIVERIES.find((l) => l.id === patch.trailId);
+      if (item?.unlockStars && total < item.unlockStars) {
+        this.hud.toast(`🔒 需要累计 ${item.unlockStars} 颗闯关星解锁「${item.name}」（当前 ${total}★）`);
+        return;
+      }
+    }
     this.settings.avatar = { ...this.settings.avatar, ...patch };
     this.applyAvatar(this.settings.avatar);
     this.saveSettings();
@@ -583,6 +759,12 @@ export class GameEngine {
   }
 
   private selectLivery(id: string): void {
+    const item = LIVERIES.find((l) => l.id === id);
+    const total = this.totalChallengeStars();
+    if (item?.unlockStars && total < item.unlockStars) {
+      this.hud.toast(`🔒 需要累计 ${item.unlockStars} 颗闯关星解锁「${item.name}」（当前 ${total}★）`);
+      return;
+    }
     this.settings.livery = id;
     this.applyLivery(this.currentLivery());
     this.saveSettings();
@@ -836,6 +1018,9 @@ export class GameEngine {
     const speed01Now = clamp(this.flight.speed / CONFIG.maxSpeed, 0, 1);
     this.atmosphere.update(dt, t, p.x, p.y, p.z, this.flight.forward, speed01Now, theme.nightAmount, theme.id === 'sunset');
     this.collectibles.update(t, dt, this.prevPos, p);
+    this.challenges.update(dt, t, this.prevPos, p, this.flight.yaw, this.rig.firstPersonAmount > 0.6, this.demo.active);
+    if (this.challenges.forces.boostImpulse > 0) this.flight.applyBoost(this.challenges.forces.boostImpulse);
+    if (this.challenges.forces.updraftVy > 0) this.flight.applyUpdraft(this.challenges.forces.updraftVy, dt);
     if (this.landmarks.checkRainbowPass(this.prevPos, p)) {
       this.audio.playRainbow();
       this.aircraft.triggerCelebrate();
@@ -870,6 +1055,7 @@ export class GameEngine {
       const speed01 = clamp(this.flight.speed / CONFIG.maxSpeed, 0, 1);
       this.audio.updateFlight(this.started ? speed01 : 0);
       this.hud.setFlight(speed01, p.y - this.flight.groundY, this.flight.isStabilizing);
+      if (this.challenges.isActive) this.hud.setChallengeHud(this.challenges.hudState);
     }
     this.hintTimer += dt;
     if (this.hintTimer >= 0.25) {
@@ -917,6 +1103,7 @@ export class GameEngine {
     this.clouds.dispose();
     this.landmarks.dispose();
     this.atmosphere.dispose();
+    this.challenges.dispose();
     this.aircraft.dispose();
     this.pet.dispose();
     this.confetti.dispose();
