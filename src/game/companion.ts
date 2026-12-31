@@ -1,9 +1,11 @@
 // 伴飞小宠物伙伴：云朵小狗 / 迷你飞龙 / 胖胖小蜜蜂，平滑弹簧跟随 + 收星穿环欢呼绕圈。
 import * as THREE from 'three';
 import { CompanionId, clamp } from './types';
+import { ParticlePool } from './particles';
 
 export class CompanionPet {
   readonly root = new THREE.Group();
+  readonly trail: ParticlePool;
   private readonly bodyPivot = new THREE.Group();
   private readonly dogGroup = new THREE.Group();
   private readonly dogTail = new THREE.Group();
@@ -26,12 +28,15 @@ export class CompanionPet {
   private kind: CompanionId = 'cloudDog';
   private initialized = false;
   private celebrateTimer = 0;
+  private trailAcc = 0;
+  private readonly trailColor = new THREE.Color(0xdcf6ff);
 
   private readonly targetPos = new THREE.Vector3();
   private readonly offset = new THREE.Vector3();
   private readonly lookTarget = new THREE.Vector3();
 
   constructor() {
+    this.trail = new ParticlePool(160, { gravity: -0.25, drag: 1.8, additive: true });
     this.root.add(this.bodyPivot);
     this.buildCloudDog();
     this.buildDragon();
@@ -88,10 +93,17 @@ export class CompanionPet {
     this.add(this.dogGroup, puffSmall, cloudMat, -0.28, 0.02, 0.3);
     this.add(this.dogGroup, puffSmall, cloudMat, 0.28, 0.02, 0.3);
 
-    // 红色小领巾
+    // 红色小领巾 + 小金铃铛 + 软软小前爪
     const scarfGeo = this.geo(new THREE.TorusGeometry(0.32, 0.08, 8, 16));
     scarfGeo.rotateX(Math.PI / 2);
     this.add(this.dogGroup, scarfGeo, scarfMat, 0, 0.12, -0.22);
+    const bellMat = this.mat(0xffd166, 0.25, 0.65);
+    const bellGeo = this.geo(new THREE.SphereGeometry(0.09, 10, 8));
+    this.add(this.dogGroup, bellGeo, bellMat, 0, 0.06, -0.54);
+    const pawGeo = this.geo(new THREE.SphereGeometry(0.12, 10, 8));
+    for (const side of [-1, 1]) {
+      this.add(this.dogGroup, pawGeo, cloudMat, side * 0.24, -0.28, -0.26).scale.set(0.95, 0.72, 1.15);
+    }
 
     // 垂耳
     const earGeo = this.geo(new THREE.CapsuleGeometry(0.11, 0.24, 6, 10));
@@ -101,12 +113,15 @@ export class CompanionPet {
     this.add(this.dogRightEar, earGeo, cloudMat, 0, -0.16, 0).rotation.z = -0.25;
     this.dogGroup.add(this.dogLeftEar, this.dogRightEar);
 
-    // 五官
-    const eyeGeo = this.geo(new THREE.SphereGeometry(0.065, 8, 6));
+    // 五官（加白色眼眸高光）
+    const eyeGeo = this.geo(new THREE.SphereGeometry(0.07, 10, 8));
+    const shineGeo = this.geo(new THREE.SphereGeometry(0.026, 6, 6));
+    const shineMat = this.mat(0xffffff, 0.2);
     const noseGeo = this.geo(new THREE.SphereGeometry(0.055, 8, 6));
     const cheekGeo = this.geo(new THREE.SphereGeometry(0.075, 8, 6));
     for (const side of [-1, 1]) {
       this.add(this.dogGroup, eyeGeo, darkMat, side * 0.16, 0.38, -0.74);
+      this.add(this.dogGroup, shineGeo, shineMat, side * 0.145, 0.405, -0.8);
       this.add(this.dogGroup, cheekGeo, blushMat, side * 0.25, 0.28, -0.68).scale.set(1.2, 0.65, 0.5);
     }
     this.add(this.dogGroup, noseGeo, darkMat, 0, 0.3, -0.79);
@@ -137,10 +152,21 @@ export class CompanionPet {
     this.add(this.dragonGroup, snoutGeo, bodyMat, 0, 0.2, -0.76).scale.set(1.15, 0.85, 0.9);
 
     const hornGeo = this.geo(new THREE.ConeGeometry(0.08, 0.28, 6));
-    const eyeGeo = this.geo(new THREE.SphereGeometry(0.065, 8, 6));
+    const eyeGeo = this.geo(new THREE.SphereGeometry(0.07, 10, 8));
+    const shineGeo = this.geo(new THREE.SphereGeometry(0.025, 6, 6));
+    const shineMat = this.mat(0xffffff, 0.2);
+    const cheekMat = this.mat(0xff9eb5, 0.7);
+    const cheekGeo = this.geo(new THREE.SphereGeometry(0.07, 8, 6));
     for (const side of [-1, 1]) {
       this.add(this.dragonGroup, hornGeo, hornMat, side * 0.18, 0.64, -0.36).rotation.z = -side * 0.25;
       this.add(this.dragonGroup, eyeGeo, darkMat, side * 0.18, 0.34, -0.74);
+      this.add(this.dragonGroup, shineGeo, shineMat, side * 0.165, 0.365, -0.8);
+      this.add(this.dragonGroup, cheekGeo, cheekMat, side * 0.25, 0.24, -0.68).scale.set(1.1, 0.65, 0.5);
+    }
+    // 背脊小金刺
+    const spineGeo = this.geo(new THREE.ConeGeometry(0.065, 0.18, 5));
+    for (let i = 0; i < 3; i++) {
+      this.add(this.dragonGroup, spineGeo, hornMat, 0, 0.34 - i * 0.04, -0.08 + i * 0.24).rotation.x = -0.25;
     }
 
     // 小肉翅
@@ -171,17 +197,23 @@ export class CompanionPet {
     this.add(this.beeGroup, bandGeo, stripeMat, 0, 0, 0.08).scale.set(0.96, 0.93, 1);
     this.add(this.beeGroup, bandGeo, stripeMat, 0, 0, 0.34).scale.set(0.78, 0.76, 1);
 
-    const eyeGeo = this.geo(new THREE.SphereGeometry(0.07, 8, 6));
+    const eyeGeo = this.geo(new THREE.SphereGeometry(0.072, 10, 8));
+    const shineGeo = this.geo(new THREE.SphereGeometry(0.026, 6, 6));
+    const shineMat = this.mat(0xffffff, 0.2);
     const cheekGeo = this.geo(new THREE.SphereGeometry(0.075, 8, 6));
     const antGeo = this.geo(new THREE.CylinderGeometry(0.025, 0.025, 0.28, 6));
     const ballGeo = this.geo(new THREE.SphereGeometry(0.055, 8, 6));
     for (const side of [-1, 1]) {
       this.add(this.beeGroup, eyeGeo, stripeMat, side * 0.17, 0.08, -0.52);
+      this.add(this.beeGroup, shineGeo, shineMat, side * 0.155, 0.105, -0.585);
       this.add(this.beeGroup, cheekGeo, blushMat, side * 0.26, -0.04, -0.46).scale.set(1.2, 0.65, 0.5);
       const a = this.add(this.beeGroup, antGeo, stripeMat, side * 0.14, 0.44, -0.34);
       a.rotation.set(-0.35, 0, -side * 0.25);
       this.add(this.beeGroup, ballGeo, stripeMat, side * 0.18, 0.56, -0.4);
     }
+    const smileGeo = this.geo(new THREE.TorusGeometry(0.085, 0.022, 6, 12, Math.PI));
+    const beeSmile = this.add(this.beeGroup, smileGeo, stripeMat, 0, -0.04, -0.56);
+    beeSmile.rotation.z = Math.PI;
 
     const wingGeo = this.geo(new THREE.CircleGeometry(0.32, 14));
     wingGeo.rotateX(-Math.PI / 2);
@@ -216,12 +248,15 @@ export class CompanionPet {
     this.add(this.whaleGroup, sphereGeo, bellyMat, 0, -0.14, -0.05).scale.set(0.88, 0.68, 1.55);
 
     const finGeo = this.geo(new THREE.BoxGeometry(0.48, 0.08, 0.28));
-    const eyeGeo = this.geo(new THREE.SphereGeometry(0.065, 8, 6));
+    const eyeGeo = this.geo(new THREE.SphereGeometry(0.068, 10, 8));
+    const shineGeo = this.geo(new THREE.SphereGeometry(0.024, 6, 6));
+    const shineMat = this.mat(0xffffff, 0.2);
     const cheekGeo = this.geo(new THREE.SphereGeometry(0.075, 8, 6));
     for (const side of [-1, 1]) {
       const fin = this.add(this.whaleGroup, finGeo, bodyMat, side * 0.52, -0.12, -0.15);
       fin.rotation.z = side * -0.4;
       this.add(this.whaleGroup, eyeGeo, darkMat, side * 0.34, 0.08, -0.62);
+      this.add(this.whaleGroup, shineGeo, shineMat, side * 0.365, 0.105, -0.67);
       this.add(this.whaleGroup, cheekGeo, blushMat, side * 0.39, -0.04, -0.52).scale.set(0.6, 0.7, 1.1);
     }
 
@@ -250,6 +285,10 @@ export class CompanionPet {
     this.dragonGroup.visible = kind === 'dragon';
     this.beeGroup.visible = kind === 'bee';
     this.whaleGroup.visible = kind === 'starWhale';
+    if (kind === 'cloudDog') this.trailColor.setHex(0xdcf6ff);
+    else if (kind === 'dragon') this.trailColor.setHex(0x8ff5c6);
+    else if (kind === 'bee') this.trailColor.setHex(0xffe67a);
+    else if (kind === 'starWhale') this.trailColor.setHex(0x7be0ff);
   }
 
   snap(): void {
@@ -313,12 +352,34 @@ export class CompanionPet {
       this.whaleTail.rotation.x = Math.sin(t * (5.2 + speed01 * 5)) * 0.38;
       this.whaleHalo.rotation.y = t * 2.2;
     }
+
+    // 萌宠专属柔和魔法星尘尾迹
+    const rate = 6 + speed01 * 14 + (this.celebrateTimer > 0 ? 18 : 0);
+    this.trailAcc += dt * rate;
+    while (this.trailAcc >= 1) {
+      this.trailAcc -= 1;
+      const p = this.root.position;
+      this.trail.emit(
+        p.x + (Math.random() - 0.5) * 0.45,
+        p.y + (Math.random() - 0.5) * 0.35,
+        p.z + (Math.random() - 0.5) * 0.45,
+        (Math.random() - 0.5) * 0.8,
+        0.2 + Math.random() * 0.6,
+        (Math.random() - 0.5) * 0.8,
+        this.trailColor,
+        0.65 + Math.random() * 0.4,
+        0.48 + (this.celebrateTimer > 0 ? 0.35 : 0.15),
+        0.78,
+      );
+    }
+    this.trail.update(dt);
   }
 
   dispose(): void {
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
     this.outlineMat.dispose();
+    this.trail.dispose();
     this.root.removeFromParent();
   }
 }

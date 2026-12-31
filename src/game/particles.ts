@@ -22,9 +22,16 @@ varying vec3 vColor;
 void main() {
   vec2 c = gl_PointCoord - 0.5;
   float d = length(c);
-  float a = smoothstep(0.5, 0.15, d) * vAlpha;
+  float core = smoothstep(0.5, 0.14, d);
+  // 十字星芒微光，让彩带与尾迹更具童话闪亮感
+  float crossStar = max(
+    smoothstep(0.09, 0.0, abs(c.x)) * smoothstep(0.46, 0.05, abs(c.y)),
+    smoothstep(0.09, 0.0, abs(c.y)) * smoothstep(0.46, 0.05, abs(c.x))
+  );
+  float a = clamp(core + crossStar * 0.45, 0.0, 1.0) * vAlpha;
   if (a < 0.01) discard;
-  gl_FragColor = vec4(vColor + (1.0 - smoothstep(0.0, 0.22, d)) * 0.3, a);
+  vec3 col = vColor + (1.0 - smoothstep(0.0, 0.24, d)) * 0.36 + crossStar * 0.28;
+  gl_FragColor = vec4(col, a);
   #include <colorspace_fragment>
 }`;
 

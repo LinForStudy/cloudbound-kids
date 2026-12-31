@@ -13,6 +13,9 @@ export class HeroModel {
   private readonly rightArm = new THREE.Group();
   private readonly leftLeg = new THREE.Group();
   private readonly rightLeg = new THREE.Group();
+  private readonly scarfTail1 = new THREE.Group();
+  private readonly scarfTail2 = new THREE.Group();
+  private readonly smileMesh: THREE.Mesh;
 
   // 配饰子组
   private readonly wingsGroup = new THREE.Group();
@@ -87,6 +90,23 @@ export class HeroModel {
     const collarGeo = this.geo(new THREE.TorusGeometry(0.46, 0.11, 8, 18));
     collarGeo.rotateX(Math.PI / 2);
     this.add(this.posePivot, collarGeo, this.accentMat, 0, 0.86, 0);
+    // 随风飘动的两段式围巾长尾（无论装什么飞行配饰都超灵动）
+    this.scarfTail1.position.set(0.18, 0.82, 0.44);
+    const scarfSeg1 = this.geo(new THREE.BoxGeometry(0.28, 0.56, 0.08));
+    this.add(this.scarfTail1, scarfSeg1, this.accentMat, 0, -0.26, 0.05);
+    this.scarfTail2.position.set(0, -0.52, 0.05);
+    const scarfSeg2 = this.geo(new THREE.BoxGeometry(0.24, 0.46, 0.07));
+    this.add(this.scarfTail2, scarfSeg2, this.accentMat, 0, -0.22, 0);
+    const scarfTip = this.geo(new THREE.BoxGeometry(0.26, 0.1, 0.08));
+    this.add(this.scarfTail2, scarfTip, this.goldMat, 0, -0.46, 0);
+    this.scarfTail1.add(this.scarfTail2);
+    this.posePivot.add(this.scarfTail1);
+
+    // 圆润小护肩
+    const padGeo = this.geo(new THREE.SphereGeometry(0.24, 12, 10));
+    for (const side of [-1, 1]) {
+      this.add(this.posePivot, padGeo, this.accentMat, side * 0.66, 0.72, 0).scale.set(1.05, 0.78, 1.0);
+    }
     const beltGeo = this.geo(new THREE.TorusGeometry(0.58, 0.095, 8, 20));
     beltGeo.rotateX(Math.PI / 2);
     this.add(this.posePivot, beltGeo, this.accentMat, 0, -0.18, 0);
@@ -125,11 +145,14 @@ export class HeroModel {
       this.add(this.headGroup, earGeo, this.skinMat, side * 0.82, -0.02, 0.04).scale.set(0.65, 1, 0.85);
     }
 
-    // 默认卡通五官（支持自然眨眼）
+    // 默认卡通五官（双层高光大眼 + 弯弯小眉毛 + 自然眨眼）
     this.headGroup.add(this.defaultFace);
-    const eyeGeo = this.geo(new THREE.SphereGeometry(0.115, 12, 10));
-    const shineGeo = this.geo(new THREE.SphereGeometry(0.042, 8, 6));
-    const cheekGeo = this.geo(new THREE.SphereGeometry(0.13, 10, 8));
+    const eyeGeo = this.geo(new THREE.SphereGeometry(0.125, 14, 12));
+    const shineGeo = this.geo(new THREE.SphereGeometry(0.046, 8, 6));
+    const shineSmallGeo = this.geo(new THREE.SphereGeometry(0.022, 6, 6));
+    const browGeo = this.geo(new THREE.CapsuleGeometry(0.024, 0.11, 4, 8));
+    browGeo.rotateZ(Math.PI / 2);
+    const cheekGeo = this.geo(new THREE.SphereGeometry(0.135, 10, 8));
     this.leftEye.position.set(-0.27, 0.04, -0.76);
     this.rightEye.position.set(0.27, 0.04, -0.76);
     for (const [side, eye] of [
@@ -137,14 +160,18 @@ export class HeroModel {
       [1, this.rightEye],
     ] as const) {
       this.add(eye, eyeGeo, this.darkMat, 0, 0, 0);
-      this.add(eye, shineGeo, this.whiteMat, -side * 0.03, 0.045, -0.09);
+      this.add(eye, shineGeo, this.whiteMat, -side * 0.034, 0.048, -0.095);
+      this.add(eye, shineSmallGeo, this.whiteMat, side * 0.038, -0.034, -0.1);
       this.defaultFace.add(eye);
+      const brow = this.add(this.defaultFace, browGeo, this.hairMat, side * 0.27, 0.22, -0.76);
+      brow.rotation.z = side * -0.16;
       const cheek = this.add(this.defaultFace, cheekGeo, this.blushMat, side * 0.45, -0.14, -0.68);
       cheek.scale.set(1.25, 0.65, 0.45);
     }
-    const smileGeo = this.geo(new THREE.TorusGeometry(0.14, 0.032, 8, 16, Math.PI));
+    const smileGeo = this.geo(new THREE.TorusGeometry(0.14, 0.034, 8, 16, Math.PI));
     const smile = this.add(this.defaultFace, smileGeo, this.darkMat, 0, -0.14, -0.79);
     smile.rotation.z = Math.PI;
+    this.smileMesh = smile;
 
     // 自定义脸部照片贴片
     const photoFaceGeo = this.geo(new THREE.CircleGeometry(0.64, 32));
@@ -182,12 +209,19 @@ export class HeroModel {
     const bootGeo = this.geo(new THREE.CapsuleGeometry(0.2, 0.22, 8, 12));
     bootGeo.rotateX(Math.PI / 2);
     const soleGeo = this.geo(new THREE.BoxGeometry(0.36, 0.08, 0.54));
+    const bootWingGeo = this.geo(new THREE.ConeGeometry(0.09, 0.26, 5));
+    bootWingGeo.rotateX(Math.PI * 0.5);
     this.leftLeg.position.set(-0.29, -0.44, 0);
     this.rightLeg.position.set(0.29, -0.44, 0);
-    for (const leg of [this.leftLeg, this.rightLeg]) {
+    for (const [side, leg] of [
+      [-1, this.leftLeg],
+      [1, this.rightLeg],
+    ] as const) {
       this.add(leg, legGeo, this.suitMat, 0, -0.34, 0);
       this.add(leg, bootGeo, this.accentMat, 0, -0.78, -0.08);
       this.add(leg, soleGeo, this.whiteMat, 0, -0.94, -0.08);
+      const bw = this.add(leg, bootWingGeo, this.whiteMat, side * 0.24, -0.72, 0.06);
+      bw.rotation.y = side * 0.35;
       this.posePivot.add(leg);
     }
 
@@ -433,6 +467,7 @@ export class HeroModel {
     this.wingsGroup.visible = cfg.accessory === 'wings';
     const isStarCape = cfg.accessory === 'starCape';
     this.capeGroup.visible = cfg.accessory === 'cape' || isStarCape;
+    this.scarfTail1.visible = !this.capeGroup.visible;
     this.starCapeDecor.visible = isStarCape;
     const capeMat = isStarCape ? this.starCapeMat : this.accentMat;
     for (const m of this.capeMeshes) m.material = capeMat;
@@ -543,9 +578,13 @@ export class HeroModel {
     this.posePivot.position.y = Math.sin(t * 3.2) * (0.18 * (1 - f) + 0.05 * f) + cheer * 0.45;
     this.headGroup.rotation.x = f * Math.PI * 0.34 - cheer * 0.1;
 
-    // 自然定时眨眼
+    // 自然定时眨眼 + 欢呼时开心眯眼笑
     if (this.defaultFace.visible) {
-      if (this.blinkElapsed >= 0) {
+      this.smileMesh.scale.set(1 + cheer * 0.35, 1 + cheer * 0.5, 1);
+      if (cheer > 0.15) {
+        this.leftEye.scale.y = Math.max(0.25, 1 - cheer * 0.72);
+        this.rightEye.scale.y = Math.max(0.25, 1 - cheer * 0.72);
+      } else if (this.blinkElapsed >= 0) {
         this.blinkElapsed += dt;
         const p = this.blinkElapsed / 0.14;
         if (p >= 1) {
@@ -558,6 +597,8 @@ export class HeroModel {
           this.rightEye.scale.y = sy;
         }
       } else {
+        this.leftEye.scale.y = 1;
+        this.rightEye.scale.y = 1;
         this.blinkTimer -= dt;
         if (this.blinkTimer <= 0) {
           this.blinkElapsed = 0;
@@ -565,6 +606,11 @@ export class HeroModel {
         }
       }
     }
+
+    // 围巾长尾随风律动
+    const scarfWave = Math.sin(t * (7.5 + speed01 * 11)) * (0.18 + speed01 * 0.24);
+    this.scarfTail1.rotation.set(-(0.35 + f * 0.75 + scarfWave * 0.5), 0.12, scarfWave * 0.22);
+    this.scarfTail2.rotation.x = -(0.18 + scarfWave * 0.85);
 
     // 双臂：悬停微张轻摆 → 平飞超人式前伸；收集星星时轻快上扬欢呼
     const armWave = Math.sin(t * 4.2) * 0.16 * (1 - f);

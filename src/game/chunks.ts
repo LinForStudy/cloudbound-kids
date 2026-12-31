@@ -127,8 +127,13 @@ void main() {
   vec3 halfDir = normalize(normalize(uSunDir) + viewDir);
   float spec = pow(max(dot(n, halfDir), 0.0), 72.0) * 0.85;
   float sparkle = smoothstep(0.72, 0.96, wave) * 0.22;
-  float crest = smoothstep(0.68, 0.92, sin(p.x * 0.24 - uTime * 1.7) * cos(p.y * 0.21 + uTime * 1.3)) * 0.14;
-  col += uSunColor * (spec + sparkle) + vec3(crest);
+  // 《风之杖》风格卡通水波网纹泡沫
+  vec2 cp = p * 0.19 + vec2(uTime * 0.45, -uTime * 0.35);
+  float cell1 = abs(sin(cp.x + cos(cp.y * 1.15)) + cos(cp.y + sin(cp.x * 1.1)));
+  float cell2 = abs(sin(cp.x * 1.4 - uTime * 0.6) + cos(cp.y * 1.3 + uTime * 0.5));
+  float foamNet = smoothstep(0.18, 0.02, min(cell1, cell2)) * 0.2;
+  float crest = smoothstep(0.68, 0.92, sin(p.x * 0.24 - uTime * 1.7) * cos(p.y * 0.21 + uTime * 1.3)) * 0.12;
+  col += uSunColor * (spec + sparkle) + vec3(crest + foamNet);
   float dist = length(cameraPosition - vWorldPos);
   float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
   col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));

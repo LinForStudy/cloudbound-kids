@@ -39,6 +39,7 @@ import { Atmosphere } from './atmosphere';
 import { ChallengeManager } from './challenges';
 import { CompanionPet } from './companion';
 import { GrassField } from './grass';
+import { VfxPool } from './vfx';
 import { FlightController, InputAction, InputController } from './controller';
 import { DEMO_DURATION, DemoActions, DemoDirector } from './demo';
 import { CameraRig } from './cameraRig';
@@ -180,6 +181,7 @@ export class GameEngine {
   private readonly aircraft: Aircraft;
   private readonly atmosphere: Atmosphere;
   private readonly challenges: ChallengeManager;
+  private readonly vfx = new VfxPool();
   private readonly pet = new CompanionPet();
   private readonly input: InputController;
   private readonly flight = new FlightController();
@@ -226,6 +228,7 @@ export class GameEngine {
   private hintTimer = 0;
   private bumpCooldown = 0;
   private splashCooldown = 0;
+  private skimAcc = 0;
   private interactCooldown = 0;
   private stars = 0;
   private rings = 0;
@@ -324,24 +327,28 @@ export class GameEngine {
         this.audio.playBoost(step);
         this.aircraft.triggerCelebrate();
         this.pet.celebrate();
+        this.vfx.spawnRing(x, y, z, 0xffbe0b, 13, 0.55, this.flight.yaw);
         this.burst(x, y, z, 52, this.palette, 13, 1.2, 2);
       },
       onPop: (x, y, z, combo) => {
         this.audio.playPop(combo);
         this.aircraft.triggerCelebrate();
         this.pet.celebrate();
+        this.vfx.spawnRing(x, y, z, 0xff7aa8, 10, 0.48, this.flight.yaw);
         this.burst(x, y, z, 48, this.palette, 12, 1.2, 3);
       },
       onGem: (x, y, z, step) => {
         this.audio.playCollect(step);
         this.aircraft.triggerCelebrate();
         this.pet.celebrate();
+        this.vfx.spawnRing(x, y, z, 0xffe066, 9, 0.45, this.flight.yaw);
         this.burst(x, y, z, 38, this.palette, 11, 1.1, 2);
       },
       onDeliver: (x, y, z, step) => {
         this.audio.playDeliver();
         this.aircraft.triggerCelebrate();
         this.pet.celebrate();
+        this.vfx.spawnRing(x, y, z, 0xffd166, 20, 0.75, 0, true);
         this.burst(x, y, z, 95, this.palette, 15, 1.5, 4);
         this.hud.toast(`📦 第 ${step} 站投递成功！`);
       },
@@ -358,10 +365,12 @@ export class GameEngine {
       this.landmarks.group,
       this.atmosphere.group,
       this.challenges.group,
+      this.vfx.group,
       this.aircraft.root,
       this.aircraft.marker,
       this.aircraft.trail.points,
       this.pet.root,
+      this.pet.trail.points,
       this.confetti.points,
     );
     this.hintViews = this.landmarks.hints.map((h) => ({ id: h.id, name: h.name, emoji: h.emoji, distance: 0, angle: 0 }));
@@ -895,6 +904,7 @@ export class GameEngine {
       this.interactCooldown = 0.4;
       const p = this.flight.position;
       const n = this.collectibles.magnet(p.x, p.y, p.z, CONFIG.interactRadius);
+      this.vfx.spawnRing(p.x, p.y, p.z, 0x9be7ff, 14, 0.55, 0, true);
       this.burst(p.x, p.y + 1, p.z, 36, this.bubbleColors, 7, 1.4, 3);
       this.audio.playBubbles();
       if (n === 0) this.hud.toast('泡泡彩带！🫧');
@@ -928,6 +938,7 @@ export class GameEngine {
     this.audio.playCollect(this.combo);
     this.aircraft.triggerCelebrate();
     this.pet.celebrate();
+    this.vfx.spawnRing(x, y, z, 0xffe066, 7.5, 0.42, this.flight.yaw);
     this.burst(x, y, z, 28, this.palette, 10, 1.1, 2);
     this.hud.setCounts(this.stars, this.rings, 'star');
     if (this.stars % 10 === 0) this.hud.toast(`太棒了！已收集 ${this.stars} 颗星星 ⭐`);
@@ -938,6 +949,7 @@ export class GameEngine {
     this.audio.playRing(kind === 'routeDone');
     this.aircraft.triggerCelebrate();
     this.pet.celebrate();
+    this.vfx.spawnRing(x, y, z, 0x7ce8ff, 12, 0.55, this.flight.yaw);
     this.burst(x, y, z, kind === 'routeDone' ? 120 : 60, this.palette, 14, 1.4, 3);
     this.hud.setCounts(this.stars, this.rings, 'ring');
     if (kind === 'routeDone') this.hud.toast('新手航线全部完成！🏆');
@@ -1079,8 +1091,32 @@ export class GameEngine {
       this.audio.playRainbow();
       this.aircraft.triggerCelebrate();
       this.pet.celebrate();
+      this.vfx.spawnRing(p.x, p.y, p.z, 0xff9f43, 18, 0.65, this.flight.yaw);
+      this.vfx.spawnRing(p.x, p.y, p.z, 0x7ce8ff, 24, 0.85, this.flight.yaw);
       this.burst(p.x, p.y, p.z, 160, this.palette, 16, 1.8, 4);
       this.hud.toast('🌈 穿过彩虹门啦！');
+    }
+
+    // 贴近水面低飞激起动态水花尾浪
+    if (this.flight.groundY <= CONFIG.waterY + 0.05 && p.y - CONFIG.waterY < 7.5 && this.flight.speed > 12) {
+      this.skimAcc += dt * (16 + speed01Now * 24);
+      while (this.skimAcc >= 1) {
+        this.skimAcc -= 1;
+        this.confetti.emit(
+          p.x + (Math.random() - 0.5) * 2.2,
+          CONFIG.waterY + 0.35,
+          p.z + (Math.random() - 0.5) * 2.2,
+          -this.flight.forward.x * 3 + (Math.random() - 0.5) * 4,
+          2.6 + Math.random() * 2.4,
+          -this.flight.forward.z * 3 + (Math.random() - 0.5) * 4,
+          this.splashColors[Math.random() < 0.5 ? 0 : 1],
+          0.55 + Math.random() * 0.35,
+          0.95 + Math.random() * 0.6,
+          0.8,
+        );
+      }
+    } else {
+      this.skimAcc = 0;
     }
 
     // 4. 角色、宠物与相机
@@ -1094,10 +1130,12 @@ export class GameEngine {
     this.pet.update(dt, t, p, this.flight.yaw, this.flight.speed, isFp);
     this.heroGlow.position.set(p.x, p.y + 1.8, p.z);
     this.confetti.update(dt);
+    this.vfx.update(dt);
     const cam = this.rig.camera;
     const pointScale = h / (2 * Math.tan((cam.fov * Math.PI) / 360));
     this.confetti.setScale(pointScale);
     this.aircraft.trail.setScale(pointScale);
+    this.pet.trail.setScale(pointScale);
     this.atmosphere.setPointScale(pointScale);
     this.sky.position.copy(cam.position);
     this.hud.setAnchor(this.rig.anchor);
@@ -1164,6 +1202,7 @@ export class GameEngine {
     this.landmarks.dispose();
     this.atmosphere.dispose();
     this.challenges.dispose();
+    this.vfx.dispose();
     this.aircraft.dispose();
     this.pet.dispose();
     this.confetti.dispose();
