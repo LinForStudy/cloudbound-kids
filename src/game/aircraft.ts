@@ -40,6 +40,7 @@ export class Aircraft {
     opacity: 0.55,
   });
   private readonly discMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.12, depthWrite: false });
+  private readonly outlineMat = new THREE.MeshBasicMaterial({ color: 0x23395b, side: THREE.BackSide });
   private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, depthWrite: false });
   private readonly lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28, depthWrite: false });
@@ -76,37 +77,69 @@ export class Aircraft {
     this.root.add(model, this.hero.root);
     this.planeGroup.visible = false;
 
-    const fuselageGeo = this.geo(new THREE.CylinderGeometry(0.8, 0.35, 5, 8));
+    const fuselageGeo = this.geo(new THREE.CylinderGeometry(0.82, 0.36, 5.1, 10));
     fuselageGeo.rotateX(-Math.PI / 2);
     const fuselage = this.add(model, fuselageGeo, this.bodyMat, 0, 0, 0);
-    const noseGeo = this.geo(new THREE.ConeGeometry(0.8, 1.2, 8));
+    // 机身涂装拉花环 + 机头进气环
+    const stripeGeo = this.geo(new THREE.CylinderGeometry(0.75, 0.67, 0.65, 10));
+    stripeGeo.rotateX(-Math.PI / 2);
+    const stripe = this.add(model, stripeGeo, this.accentMat, 0, 0, -1.15);
+    const cowlGeo = this.geo(new THREE.TorusGeometry(0.78, 0.12, 8, 16));
+    const cowl = this.add(model, cowlGeo, this.wingMat, 0, 0, -2.52);
+    const noseGeo = this.geo(new THREE.ConeGeometry(0.78, 1.25, 10));
     noseGeo.rotateX(-Math.PI / 2);
-    this.add(model, noseGeo, this.accentMat, 0, 0, -3.1);
+    this.add(model, noseGeo, this.accentMat, 0, 0, -3.15);
 
     const bladeGeo = this.geo(new THREE.BoxGeometry(0.25, 2.6, 0.08));
     this.add(this.propeller, bladeGeo, this.darkMat, 0, 0, 0);
     this.add(this.propeller, bladeGeo, this.darkMat, 0, 0, 0).rotation.z = Math.PI / 2;
-    this.propeller.position.set(0, 0, -3.75);
+    this.propeller.position.set(0, 0, -3.8);
     model.add(this.propeller);
     const discGeo = this.geo(new THREE.CircleGeometry(1.35, 20));
-    this.propDisc = this.add(model, discGeo, this.discMat, 0, 0, -3.78);
+    this.propDisc = this.add(model, discGeo, this.discMat, 0, 0, -3.83);
     this.propDisc.visible = false;
 
-    const canopyGeo = this.geo(new THREE.SphereGeometry(0.7, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2));
+    const canopyGeo = this.geo(new THREE.SphereGeometry(0.7, 10, 8, 0, Math.PI * 2, 0, Math.PI / 2));
     const canopy = this.add(model, canopyGeo, this.glassMat, 0, 0.5, -0.6);
     canopy.scale.set(0.9, 0.85, 1.5);
+    // 弧形风挡边框
+    const frameGeo = this.geo(new THREE.TorusGeometry(0.64, 0.06, 6, 16, Math.PI));
+    const frame = this.add(model, frameGeo, this.darkMat, 0, 0.52, -1.15);
+    frame.rotation.x = -0.25;
 
-    const wingGeo = this.geo(new THREE.BoxGeometry(8.2, 0.18, 1.6));
+    const wingGeo = this.geo(new THREE.BoxGeometry(8.2, 0.2, 1.65));
     this.add(model, wingGeo, this.wingMat, 0, -0.15, -0.6);
-    const tipGeo = this.geo(new THREE.BoxGeometry(0.5, 0.3, 1.7));
-    this.add(model, tipGeo, this.accentMat, 4.1, -0.15, -0.6);
-    this.add(model, tipGeo, this.accentMat, -4.1, -0.15, -0.6);
-    const finGeo = this.geo(new THREE.BoxGeometry(0.15, 1.4, 1.1));
-    const fin = this.add(model, finGeo, this.accentMat, 0, 0.8, 2.25);
-    const stabGeo = this.geo(new THREE.BoxGeometry(3, 0.12, 0.8));
+    const aileronGeo = this.geo(new THREE.BoxGeometry(2.2, 0.14, 0.34));
+    this.add(model, aileronGeo, this.bodyMat, 2.4, -0.14, 0.26);
+    this.add(model, aileronGeo, this.bodyMat, -2.4, -0.14, 0.26);
+    const tipGeo = this.geo(new THREE.BoxGeometry(0.55, 0.32, 1.75));
+    this.add(model, tipGeo, this.accentMat, 4.15, -0.15, -0.6);
+    this.add(model, tipGeo, this.accentMat, -4.15, -0.15, -0.6);
+
+    // 卡通双轮起落架与尾轮
+    const strutGeo = this.geo(new THREE.CylinderGeometry(0.07, 0.07, 1.05, 6));
+    const wheelGeo = this.geo(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12));
+    wheelGeo.rotateZ(Math.PI / 2);
+    const hubGeo = this.geo(new THREE.CylinderGeometry(0.14, 0.14, 0.25, 10));
+    hubGeo.rotateZ(Math.PI / 2);
+    const gearParts: THREE.Object3D[] = [];
+    for (const side of [-1, 1]) {
+      const strut = this.add(model, strutGeo, this.darkMat, side * 1.15, -0.68, -1.25);
+      strut.rotation.z = side * -0.24;
+      const wheel = this.add(model, wheelGeo, this.darkMat, side * 1.32, -1.12, -1.25);
+      const hub = this.add(model, hubGeo, this.accentMat, side * 1.32, -1.12, -1.25);
+      gearParts.push(strut, wheel, hub);
+    }
+    const tailWheel = this.add(model, wheelGeo, this.darkMat, 0, -0.46, 2.25);
+    tailWheel.scale.setScalar(0.55);
+    gearParts.push(tailWheel);
+
+    const finGeo = this.geo(new THREE.BoxGeometry(0.16, 1.45, 1.15));
+    const fin = this.add(model, finGeo, this.accentMat, 0, 0.82, 2.25);
+    const stabGeo = this.geo(new THREE.BoxGeometry(3.1, 0.14, 0.82));
     const stab = this.add(model, stabGeo, this.wingMat, 0, 0.1, 2.35);
-    // 第一人称时隐藏：机身、座舱罩、尾翼、螺旋桨叶片（保留机鼻与机翼作为参照）
-    this.fpHidden.push(fuselage, canopy, fin, stab, this.propeller);
+    // 第一人称时隐藏：机身、拉花、座舱罩、边框、起落架、尾翼、螺旋桨叶片（保留机鼻与机翼作为参照）
+    this.fpHidden.push(fuselage, stripe, cowl, canopy, frame, fin, stab, this.propeller, ...gearParts);
 
     this.trail = new ParticlePool(700, { gravity: -0.4, drag: 1.4, additive: true });
 
@@ -149,6 +182,11 @@ export class Aircraft {
     mesh.position.set(x, y, z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
+    if (m !== this.glassMat && m !== this.discMat && m !== this.darkMat) {
+      const outline = new THREE.Mesh(g, this.outlineMat);
+      outline.scale.setScalar(1.045);
+      mesh.add(outline);
+    }
     parent.add(mesh);
     return mesh;
   }
@@ -277,7 +315,18 @@ export class Aircraft {
   dispose(): void {
     this.hero.dispose();
     for (const g of this.geometries) g.dispose();
-    for (const m of [this.bodyMat, this.wingMat, this.accentMat, this.darkMat, this.glassMat, this.discMat, this.shadowMat, this.ringMat, this.lineMat]) {
+    for (const m of [
+      this.bodyMat,
+      this.wingMat,
+      this.accentMat,
+      this.darkMat,
+      this.glassMat,
+      this.discMat,
+      this.outlineMat,
+      this.shadowMat,
+      this.ringMat,
+      this.lineMat,
+    ]) {
       m.dispose();
     }
     this.shadowTex.dispose();

@@ -18,6 +18,7 @@ import {
   LandmarkHintView,
   MouseMode,
   PhotoTarget,
+  QualityMode,
   SKIN_TONES,
   SKY_THEMES,
   SUIT_COLORS,
@@ -36,6 +37,7 @@ export interface HudCallbacks {
   onToggleMouseMode(): void;
   onCycleSky(): void;
   onSelectSky(id: SkyThemeId): void;
+  onSelectQuality(q: QualityMode): void;
   onSnapshot(): void;
   onDrawerToggle(open: boolean): void;
   onSelectCraftMode(mode: CraftMode): void;
@@ -151,6 +153,7 @@ export class HudOverlay {
   private readonly swatches = new Map<string, HTMLButtonElement>();
   private readonly modeBtns = new Map<CraftMode, HTMLButtonElement>();
   private readonly skyBtns = new Map<SkyThemeId, HTMLButtonElement>();
+  private readonly qualityBtns = new Map<QualityMode, HTMLButtonElement>();
   private readonly heroSection: HTMLDivElement;
   private readonly planeSection: HTMLDivElement;
   private readonly accBtns = new Map<AccessoryId, HTMLButtonElement>();
@@ -561,6 +564,23 @@ export class HudOverlay {
       skyGrid.append(b);
     }
 
+    const qualLabel = el('div', 'section-label', '✨ 画面品质');
+    const qualRow = el('div', 'seg-row');
+    for (const [q, label] of [
+      ['high', '✨ 绘本高画质'],
+      ['fast', '⚡ 极速流畅'],
+    ] as const) {
+      const b = el('button', 'seg-btn', label);
+      b.type = 'button';
+      this.noFocus(b);
+      b.addEventListener('click', () => {
+        cb.onUiClick();
+        cb.onSelectQuality(q);
+      });
+      this.qualityBtns.set(q, b);
+      qualRow.append(b);
+    }
+
     const sens = el('label', 'sens');
     sens.append(el('span', '', '🐢 鼠标灵敏度 🐇'));
     this.slider = el('input');
@@ -570,7 +590,7 @@ export class HudOverlay {
     this.slider.step = '0.0002';
     this.slider.addEventListener('input', () => cb.onSensitivity(Number(this.slider.value)));
     sens.append(this.slider);
-    this.drawer.append(this.heroSection, this.planeSection, skyLabel, skyGrid, sens);
+    this.drawer.append(this.heroSection, this.planeSection, skyLabel, skyGrid, qualLabel, qualRow, sens);
     this.root.append(this.drawer);
 
     // 左下角键位提示
@@ -804,6 +824,10 @@ export class HudOverlay {
     this.skyBtn.icon.textContent = theme.emoji;
     this.skyBtn.label.textContent = theme.name.slice(0, 2);
     for (const [k, b] of this.skyBtns) b.classList.toggle('active', k === theme.id);
+  }
+
+  setQuality(q: QualityMode): void {
+    for (const [k, b] of this.qualityBtns) b.classList.toggle('active', k === q);
   }
 
   setAvatar(avatar: AvatarConfig): void {

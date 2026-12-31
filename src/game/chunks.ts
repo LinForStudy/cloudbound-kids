@@ -34,6 +34,49 @@ const STOPS: Array<{ h: number; c: THREE.Color }> = (
 const CLIFF_WARM = new THREE.Color(0xb8967c);
 const CLIFF_HIGH = new THREE.Color(0xa69b97);
 
+/** 程序化生成无缝手绘水彩笔触/微颗粒贴图（消除地形纯色塑料感） */
+function createPainterlyTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#f2f2f2';
+    ctx.fillRect(0, 0, size, size);
+    // 柔和笔触色块（平铺包裹绘制保证无缝）
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 420; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const rw = 8 + rand() * 24;
+      const rh = 4 + rand() * 12;
+      const ang = (rand() - 0.5) * 0.7;
+      const v = Math.floor(228 + rand() * 26);
+      ctx.fillStyle = `rgba(${v},${v},${v},0.22)`;
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          ctx.save();
+          ctx.translate(x + ox, y + oy);
+          ctx.rotate(ang);
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rw, rh, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(5, 5);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function biomeColor(h: number, jitter: number, out: THREE.Color): void {
   const last = STOPS.length - 1;
   if (h <= STOPS[0].h) out.copy(STOPS[0].c);
@@ -99,8 +142,10 @@ export class ChunkManager {
   readonly water: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   private readonly chunks: Chunk[] = [];
   private readonly material: THREE.MeshStandardMaterial;
+  private readonly painterlyTex: THREE.CanvasTexture;
   private readonly waterMat: THREE.ShaderMaterial;
   private readonly indexAttr: THREE.BufferAttribute;
+  private readonly uvAttr: THREE.BufferAttribute;
   private readonly queue: Chunk[] = [];
   private readonly listeners: ChunkAssignListener[] = [];
   private readonly lookup = new Map<number, Chunk>();
@@ -112,12 +157,26 @@ export class ChunkManager {
     const seg = CONFIG.chunkSegments;
     const size = CONFIG.chunkSize;
     const vcount = (seg + 1) * (seg + 1);
+    this.painterlyTex = createPainterlyTexture();
     this.material = new THREE.MeshStandardMaterial({
       vertexColors: true,
+      map: this.painterlyTex,
+      bumpMap: this.painterlyTex,
+      bumpScale: 0.32,
       flatShading: true,
-      roughness: 0.92,
+      roughness: 0.9,
       metalness: 0.02,
     });
+
+    const uvs = new Float32Array(vcount * 2);
+    let up = 0;
+    for (let iz = 0; iz <= seg; iz++) {
+      for (let ix = 0; ix <= seg; ix++) {
+        uvs[up++] = ix / seg;
+        uvs[up++] = iz / seg;
+      }
+    }
+    this.uvAttr = new THREE.BufferAttribute(uvs, 2);
 
     const idx = new Uint16Array(seg * seg * 6);
     let p = 0;
@@ -142,6 +201,7 @@ export class ChunkManager {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vcount * 3), 3));
       geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(vcount * 3), 3));
+      geo.setAttribute('uv', this.uvAttr);
       geo.setIndex(this.indexAttr);
       // 固定包围球，重建时无需重新计算
       geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(size / 2, 40, size / 2), 160);
@@ -308,6 +368,7 @@ export class ChunkManager {
 
   dispose(): void {
     for (const c of this.chunks) c.mesh.geometry.dispose();
+    this.painterlyTex.dispose();
     this.material.dispose();
     this.water.geometry.dispose();
     this.water.material.dispose();

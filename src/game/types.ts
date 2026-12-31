@@ -120,6 +120,7 @@ export type HeadgearId = 'short' | 'twintails' | 'goggles' | 'crown' | 'catears'
 export type PhotoTarget = 'face' | 'badge';
 export type CompanionId = 'none' | 'cloudDog' | 'dragon' | 'bee' | 'starWhale';
 export type SkyThemeId = 'day' | 'sunset' | 'night';
+export type QualityMode = 'high' | 'fast';
 
 export interface OptionItem<T extends string> {
   id: T;
@@ -356,6 +357,7 @@ export const DEFAULT_AVATAR: AvatarConfig = {
 export interface Settings {
   craftMode: CraftMode;
   skyTheme: SkyThemeId;
+  quality: QualityMode;
   livery: string;
   avatar: AvatarConfig;
   soundOn: boolean;

@@ -1,5 +1,9 @@
 // 主循环：输入 → 飞行运动学 → 碰撞/托底 → 世界更新 → 相机 → 渲染；含 FPS 统计与资源清理。
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   ACCESSORIES,
   AvatarConfig,
@@ -18,6 +22,7 @@ import {
   LandmarkHintView,
   LookDelta,
   Livery,
+  QualityMode,
   SKY_THEMES,
   Settings,
   SkyThemeId,
@@ -33,6 +38,7 @@ import { Aircraft } from './aircraft';
 import { Atmosphere } from './atmosphere';
 import { ChallengeManager } from './challenges';
 import { CompanionPet } from './companion';
+import { GrassField } from './grass';
 import { FlightController, InputAction, InputController } from './controller';
 import { DEMO_DURATION, DemoActions, DemoDirector } from './demo';
 import { CameraRig } from './cameraRig';
@@ -78,6 +84,7 @@ function loadSettings(): Settings {
   const def: Settings = {
     craftMode: 'hero',
     skyTheme: 'day',
+    quality: 'high',
     livery: LIVERIES[0].id,
     avatar: { ...DEFAULT_AVATAR },
     soundOn: true,
@@ -104,6 +111,7 @@ function loadSettings(): Settings {
     return {
       craftMode: s.craftMode === 'plane' ? 'plane' : 'hero',
       skyTheme: SKY_THEMES.some((t) => t.id === s.skyTheme) ? (s.skyTheme as SkyThemeId) : def.skyTheme,
+      quality: s.quality === 'fast' ? 'fast' : 'high',
       livery: LIVERIES.some((l) => l.id === s.livery) ? (s.livery as string) : def.livery,
       avatar,
       soundOn: typeof s.soundOn === 'boolean' ? s.soundOn : def.soundOn,
@@ -159,9 +167,12 @@ void main() {
 
 export class GameEngine {
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
   private readonly scene = new THREE.Scene();
   private readonly rig: CameraRig;
   private readonly chunks: ChunkManager;
+  private readonly grass: GrassField;
   private readonly vegetation: Vegetation;
   private readonly clouds: CloudField;
   private readonly collectibles: Collectibles;
@@ -245,6 +256,15 @@ export class GameEngine {
     this.scene.background = new THREE.Color(CONFIG.fogColor);
     this.rig = new CameraRig(container.clientWidth / Math.max(1, container.clientHeight));
 
+    // 克制通透的吉卜力暖色 Bloom 泛光管线（仅点亮高光元素，不糊白草地）
+    const initW = Math.max(1, container.clientWidth);
+    const initH = Math.max(1, container.clientHeight);
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.rig.camera));
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.28, 0.55, 0.88);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+
     this.hemiLight = new THREE.HemisphereLight(0xe6f6ff, 0x9ad07a, 1.35);
     this.sunLight = new THREE.DirectionalLight(0xfff5e4, 1.95);
     this.sunLight.position.set(60, 110, 42);
@@ -286,6 +306,7 @@ export class GameEngine {
     this.scene.add(this.sky);
 
     this.chunks = new ChunkManager();
+    this.grass = new GrassField();
     this.vegetation = new Vegetation(this.chunks.slotCount);
     this.collectibles = new Collectibles(this.chunks.slotCount, {
       onStar: (x, y, z) => this.handleStar(x, y, z),
@@ -330,6 +351,7 @@ export class GameEngine {
     this.confetti = new ParticlePool(900, { gravity: 7, drag: 1.6, holdAlpha: true });
     this.scene.add(
       this.chunks.group,
+      this.grass.mesh,
       this.vegetation.group,
       this.collectibles.group,
       this.clouds.mesh,
@@ -357,6 +379,7 @@ export class GameEngine {
       onToggleMouseMode: () => this.toggleMouseMode(),
       onCycleSky: () => this.cycleSkyTheme(),
       onSelectSky: (id) => this.selectSkyTheme(id),
+      onSelectQuality: (q) => this.selectQuality(q),
       onSnapshot: () => this.requestSnapshot(),
       onDrawerToggle: (open) => this.handleDrawerToggle(open),
       onSelectCraftMode: (mode) => this.selectCraftMode(mode),
@@ -386,6 +409,7 @@ export class GameEngine {
     this.applyAvatar(this.settings.avatar);
     this.applyCraftMode(this.settings.craftMode);
     this.applySkyTheme(this.currentSkyTheme(), true);
+    this.applyQuality(this.settings.quality);
     this.hud.setChallengeProgress(this.challengeSave, this.totalChallengeStars());
 
     this.resetToSpawn(true);
@@ -449,6 +473,22 @@ export class GameEngine {
     const idx = SKY_THEMES.findIndex((t) => t.id === this.settings.skyTheme);
     const next = SKY_THEMES[(idx + 1) % SKY_THEMES.length];
     this.selectSkyTheme(next.id);
+  }
+
+  private selectQuality(q: QualityMode): void {
+    if (this.settings.quality === q) return;
+    this.settings.quality = q;
+    this.applyQuality(q);
+    this.saveSettings();
+    this.hud.toast(q === 'high' ? '✨ 已切换：绘本高画质（柔光 + 草海 + 柔影）' : '⚡ 已切换：极速流畅模式');
+  }
+
+  private applyQuality(q: QualityMode): void {
+    const high = q === 'high';
+    this.grass.setVisible(high);
+    this.renderer.shadowMap.enabled = high;
+    this.sunLight.castShadow = high;
+    this.hud.setQuality(q);
   }
 
   private selectSkyTheme(id: SkyThemeId): void {
@@ -906,9 +946,11 @@ export class GameEngine {
   }
 
   private handleResize = (): void => {
-    const w = this.container.clientWidth;
+    const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    this.bloomPass.resolution.set(w, h);
     this.rig.resize(w / h);
   };
 
@@ -994,6 +1036,18 @@ export class GameEngine {
 
     this.sky.material.uniforms.uTime.value = t;
     this.chunks.update(p.x, p.z, this.captureMode);
+    this.grass.update(
+      t,
+      p.x,
+      p.y,
+      p.z,
+      sunDir,
+      this.sunLight.color,
+      this.curFogColor,
+      (this.scene.fog as THREE.FogExp2).density,
+      theme.nightAmount,
+      theme.id === 'sunset',
+    );
     this.chunks.updateWater(
       t,
       this.curWaterDeep,
@@ -1070,7 +1124,11 @@ export class GameEngine {
       this.hud.updateLandmarks(this.hintViews);
     }
 
-    this.renderer.render(this.scene, cam);
+    if (this.settings.quality === 'high') {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, cam);
+    }
     if (this.pendingSnapshot) {
       this.pendingSnapshot = false;
       this.exportPostcard();
@@ -1098,7 +1156,9 @@ export class GameEngine {
     this.hud.dispose();
     this.audio.dispose();
     this.chunks.dispose();
+    this.grass.dispose();
     this.vegetation.dispose();
+    this.composer.dispose();
     this.collectibles.dispose();
     this.clouds.dispose();
     this.landmarks.dispose();

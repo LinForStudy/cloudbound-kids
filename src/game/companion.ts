@@ -21,6 +21,7 @@ export class CompanionPet {
 
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
+  private readonly outlineMat = new THREE.MeshBasicMaterial({ color: 0x23395b, side: THREE.BackSide });
 
   private kind: CompanionId = 'cloudDog';
   private initialized = false;
@@ -62,6 +63,12 @@ export class CompanionPet {
     mesh.position.set(x, y, z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
+    const isTransparent = 'transparent' in m && Boolean((m as THREE.MeshStandardMaterial).transparent);
+    if (!isTransparent && !(g instanceof THREE.CircleGeometry)) {
+      const outline = new THREE.Mesh(g, this.outlineMat);
+      outline.scale.setScalar(1.06);
+      mesh.add(outline);
+    }
     parent.add(mesh);
     return mesh;
   }
@@ -311,6 +318,7 @@ export class CompanionPet {
   dispose(): void {
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
+    this.outlineMat.dispose();
     this.root.removeFromParent();
   }
 }

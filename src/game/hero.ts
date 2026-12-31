@@ -68,6 +68,7 @@ export class HeroModel {
   private readonly coreMat = new THREE.MeshBasicMaterial({ color: 0x7ce8ff });
   private readonly flameMat = new THREE.MeshBasicMaterial({ color: 0x7ce8ff, transparent: true, opacity: 0.85 });
   private readonly discMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide });
+  private readonly outlineMat = new THREE.MeshBasicMaterial({ color: 0x23395b, side: THREE.BackSide });
 
   private readonly geometries: THREE.BufferGeometry[] = [];
   private accessory: AccessoryId = 'cape';
@@ -405,6 +406,21 @@ export class HeroModel {
     mesh.position.set(x, y, z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
+    // 仅给不透明主体零件套柔和深靛蓝细描边（跳过发光核心、火焰、半透明与小五官）
+    if (
+      m !== this.discMat &&
+      m !== this.flameMat &&
+      m !== this.coreMat &&
+      m !== this.photoMat &&
+      m !== this.blushMat &&
+      m !== this.darkMat &&
+      m !== this.lensMat &&
+      !(g instanceof THREE.CircleGeometry)
+    ) {
+      const outline = new THREE.Mesh(g, this.outlineMat);
+      outline.scale.setScalar(1.055);
+      mesh.add(outline);
+    }
     parent.add(mesh);
     return mesh;
   }
@@ -607,6 +623,7 @@ export class HeroModel {
       this.coreMat,
       this.flameMat,
       this.discMat,
+      this.outlineMat,
       this.photoMat,
     ]) {
       m.dispose();
