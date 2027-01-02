@@ -742,12 +742,22 @@ export class Landmarks {
   private readonly islands: FloatingIsland[] = [];
   private readonly blades: THREE.Group[] = [];
   private readonly whales: Whale[] = [];
+  private readonly windsocks: THREE.Group[] = [];
+  private readonly windowMat: THREE.MeshStandardMaterial;
   private beamPivot: THREE.Group | null = null;
   private rainbowBaseY = 0;
   private rainbowCooldown = 0;
   private readonly whaleHint: THREE.Vector3;
 
   constructor() {
+    this.windowMat = this.bag.mat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffe89e,
+        emissive: 0xffb703,
+        emissiveIntensity: 0.35,
+        roughness: 0.3,
+      }),
+    );
     this.buildSpawnPad();
     this.buildRainbow();
     this.buildIslands();
@@ -778,20 +788,44 @@ export class Landmarks {
     const h = getTerrainHeight(x, z);
     const g = new THREE.Group();
     g.position.set(x, h, z);
-    this.mesh(this.bag.geo(new THREE.CylinderGeometry(9, 9.8, 1, 16)), this.bag.lambert(0xd9a066), g, 0, 0.3, 0);
-    this.mesh(this.bag.geo(new THREE.CylinderGeometry(6, 6, 1.1, 16)), this.bag.lambert(0xfff3c4), g, 0, 0.35, 0);
-    const pole = this.bag.geo(new THREE.CylinderGeometry(0.15, 0.15, 6, 5));
+    // 木栈道双层平台 + 中心指南星徽
+    this.mesh(this.bag.geo(new THREE.CylinderGeometry(9.6, 10.6, 1.1, 18)), this.bag.lambert(0xc58953), g, 0, 0.3, 0);
+    this.mesh(this.bag.geo(new THREE.CylinderGeometry(6.6, 6.8, 1.18, 18)), this.bag.lambert(0xfff1c9), g, 0, 0.36, 0);
+    this.mesh(this.bag.geo(new THREE.TorusGeometry(6.6, 0.24, 6, 24)), this.bag.lambert(0xffb703), g, 0, 0.96, 0).rotation.x = Math.PI / 2;
+    const pole = this.bag.geo(new THREE.CylinderGeometry(0.16, 0.18, 6.2, 6));
     const flag = this.bag.geo(new THREE.ConeGeometry(1, 2.2, 3));
     flag.rotateZ(-Math.PI / 2);
+    const lanternGeo = this.bag.geo(new THREE.SphereGeometry(0.38, 10, 8));
     const poleMat = this.bag.lambert(0xffffff);
     const flagColors = [0xff6b6b, 0xffd93d, 0x6bcb77, 0x4d96ff];
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const px = Math.cos(a) * 8.5;
-      const pz = Math.sin(a) * 8.5;
-      this.mesh(pole, poleMat, g, px, 3, pz);
-      this.mesh(flag, this.bag.lambert(flagColors[i], flagColors[i], 0.2), g, px + 1.1, 5.2, pz);
+      const px = Math.cos(a) * 8.6;
+      const pz = Math.sin(a) * 8.6;
+      this.mesh(pole, poleMat, g, px, 3.1, pz);
+      this.mesh(flag, this.bag.lambert(flagColors[i], flagColors[i], 0.2), g, px + 1.1, 5.4, pz);
+      this.mesh(lanternGeo, this.windowMat, g, px, 6.3, pz);
     }
+    // 随风飘动的红白条纹风向袋
+    const sockPole = this.mesh(this.bag.geo(new THREE.CylinderGeometry(0.14, 0.18, 7.6, 6)), poleMat, g, 9.2, 3.8, -3.5);
+    const sockPivot = new THREE.Group();
+    sockPivot.position.set(0, 3.5, 0);
+    const sockRed = this.bag.lambert(0xff5a5f);
+    const sockWhite = this.bag.lambert(0xffffff);
+    for (let s = 0; s < 4; s++) {
+      const seg = this.mesh(
+        this.bag.geo(new THREE.CylinderGeometry(0.55 - s * 0.08, 0.63 - s * 0.08, 0.9, 8, 1, true)),
+        s % 2 === 0 ? sockRed : sockWhite,
+        sockPivot,
+        0.5 + s * 0.88,
+        0,
+        0,
+      );
+      seg.rotation.z = Math.PI / 2;
+    }
+    sockPole.add(sockPivot);
+    this.windsocks.push(sockPivot);
+
     this.group.add(g);
     this.hints.push({ id: 'home', name: '出发台', emoji: '🏠', position: new THREE.Vector3(x, h + 5, z) });
   }
@@ -857,7 +891,19 @@ export class Landmarks {
         this.mesh(trunkGeo, trunkMat, g, tx, 1.8, tz);
         this.mesh(crownGeo, crownMat, g, tx, 4.4, tz);
       }
+      // 悬垂翠绿藤蔓
+      const vineMat = this.bag.lambert(0x45b858);
+      const vineGeo = this.bag.geo(new THREE.CylinderGeometry(0.24, 0.08, 1, 5));
+      for (let v = 0; v < 5; v++) {
+        const va = (v / 5) * Math.PI * 2 + rng() * 0.4;
+        const len = 6 + rng() * 10;
+        const vine = this.mesh(vineGeo, vineMat, g, Math.cos(va) * r * 0.92, -len * 0.5, Math.sin(va) * r * 0.92);
+        vine.scale.y = len;
+      }
       if (i === 0) {
+        // 瀑布源头发光清泉池
+        const pool = this.mesh(this.bag.geo(new THREE.CylinderGeometry(5.5, 5.5, 0.35, 16)), fallMat, g, r * 0.52, 0.95, 0);
+        pool.castShadow = false;
         const fall = this.mesh(fallGeo, fallMat, g, r * 0.95, -14, 0);
         fall.scale.y = 30;
       }
@@ -879,6 +925,7 @@ export class Landmarks {
     this.mesh(this.bag.geo(new THREE.CylinderGeometry(7, 9, 3, 8)), this.bag.lambert(0xa7a9b4), g, 0, 0.5, 0);
     const red = this.bag.lambert(0xff4d4d);
     const white = this.bag.lambert(0xffffff);
+    const iron = this.bag.lambert(0x3d405b);
     let y = 2;
     for (let i = 0; i < 6; i++) {
       const rb = 3.2 - i * 0.15;
@@ -886,12 +933,27 @@ export class Landmarks {
       this.mesh(this.bag.geo(new THREE.CylinderGeometry(rt, rb, 3, 10)), i % 2 === 0 ? red : white, g, 0, y + 1.5, 0);
       y += 3;
     }
-    this.mesh(this.bag.geo(new THREE.CylinderGeometry(3.3, 3.3, 0.5, 12)), this.bag.lambert(0x3d405b), g, 0, y + 0.25, 0);
+    // 灯塔底层小木门与暖光圆窗
+    this.mesh(this.bag.geo(new THREE.BoxGeometry(1.5, 2.4, 0.5)), this.bag.lambert(0x8d5524), g, 0, 3.2, 3.05);
+    const winGeo = this.bag.geo(new THREE.CylinderGeometry(0.45, 0.45, 0.35, 10));
+    winGeo.rotateX(Math.PI / 2);
+    this.mesh(winGeo, this.windowMat, g, 0, 9.5, 2.75);
+    this.mesh(winGeo, this.windowMat, g, 0, 15.5, 2.45);
+    // 观景平台与铁艺护栏
+    this.mesh(this.bag.geo(new THREE.CylinderGeometry(3.4, 3.4, 0.5, 12)), iron, g, 0, y + 0.25, 0);
+    const rail = this.mesh(this.bag.geo(new THREE.TorusGeometry(3.25, 0.1, 6, 20)), iron, g, 0, y + 1.25, 0);
+    rail.rotation.x = Math.PI / 2;
+    const postGeo = this.bag.geo(new THREE.CylinderGeometry(0.07, 0.07, 1.0, 5));
+    for (let p = 0; p < 8; p++) {
+      const pa = (p / 8) * Math.PI * 2;
+      this.mesh(postGeo, iron, g, Math.cos(pa) * 3.25, y + 0.75, Math.sin(pa) * 3.25);
+    }
     const lampMat = this.bag.mat(
-      new THREE.MeshLambertMaterial({ color: 0xfff3a0, emissive: 0xffd34d, emissiveIntensity: 0.9, transparent: true, opacity: 0.9 }),
+      new THREE.MeshLambertMaterial({ color: 0xfff3a0, emissive: 0xffd34d, emissiveIntensity: 1.0, transparent: true, opacity: 0.92 }),
     );
     this.mesh(this.bag.geo(new THREE.CylinderGeometry(1.8, 1.8, 2.4, 10)), lampMat, g, 0, y + 1.7, 0);
     this.mesh(this.bag.geo(new THREE.ConeGeometry(2.5, 2.4, 10)), red, g, 0, y + 4.1, 0);
+    this.mesh(this.bag.geo(new THREE.SphereGeometry(0.42, 10, 8)), this.bag.lambert(0xffd166), g, 0, y + 5.5, 0);
     const pivot = new THREE.Group();
     pivot.position.set(0, y + 1.7, 0);
     const beamGeo = this.bag.geo(new THREE.ConeGeometry(4, 42, 16, 1, true));
@@ -919,12 +981,19 @@ export class Landmarks {
 
   private buildWindmills(): void {
     const rng = mulberry32(hash2(5, 1, 404));
+    const baseGeo = this.bag.geo(new THREE.CylinderGeometry(2.45, 2.9, 2.4, 6));
     const towerGeo = this.bag.geo(new THREE.CylinderGeometry(1.3, 2.2, 13, 6));
     const capGeo = this.bag.geo(new THREE.ConeGeometry(2.1, 3, 6));
+    const doorGeo = this.bag.geo(new THREE.BoxGeometry(1.1, 2.1, 0.4));
+    const winGeo = this.bag.geo(new THREE.BoxGeometry(0.85, 0.95, 0.35));
     const hubGeo = this.bag.geo(new THREE.CylinderGeometry(0.6, 0.6, 1, 8));
     hubGeo.rotateX(Math.PI / 2);
-    const bladeGeo = this.bag.geo(new THREE.BoxGeometry(1.1, 8, 0.2));
-    bladeGeo.translate(0, 4.4, 0);
+    const sparGeo = this.bag.geo(new THREE.BoxGeometry(0.24, 8.6, 0.26));
+    sparGeo.translate(0, 4.4, 0);
+    const bladeGeo = this.bag.geo(new THREE.BoxGeometry(1.1, 7.2, 0.14));
+    bladeGeo.translate(0.58, 4.8, 0);
+    const stoneMat = this.bag.lambert(0xa7a9b4);
+    const woodMat = this.bag.lambert(0x8d5524);
     const towerMat = this.bag.lambert(0xfff4dc);
     const capMat = this.bag.lambert(0xe56b6f);
     const hubMat = this.bag.lambert(0x6d597a);
@@ -939,14 +1008,21 @@ export class Landmarks {
       const g = new THREE.Group();
       g.position.set(x, h, z);
       g.rotation.y = windYaw;
+      this.mesh(baseGeo, stoneMat, g, 0, 1.1, 0);
       this.mesh(towerGeo, towerMat, g, 0, 6.5, 0);
+      this.mesh(doorGeo, woodMat, g, 0, 1.2, 2.25);
+      this.mesh(winGeo, this.windowMat, g, 0, 7.8, -1.75);
+      this.mesh(winGeo, this.windowMat, g, 0, 7.8, 1.75);
       this.mesh(capGeo, capMat, g, 0, 14.5, 0);
       this.mesh(hubGeo, hubMat, g, 0, 12.6, -2.1);
       const blades = new THREE.Group();
       blades.position.set(0, 12.6, -2.6);
       for (let k = 0; k < 4; k++) {
-        const b = this.mesh(bladeGeo, bladeMats[k % 2], blades);
-        b.rotation.z = (k * Math.PI) / 2;
+        const arm = new THREE.Group();
+        arm.rotation.z = (k * Math.PI) / 2;
+        this.mesh(sparGeo, woodMat, arm);
+        this.mesh(bladeGeo, bladeMats[k % 2], arm);
+        blades.add(arm);
       }
       blades.userData.speed = 0.6 + rng() * 0.8;
       g.add(blades);
@@ -1009,8 +1085,16 @@ export class Landmarks {
     }
   }
 
+  setNightAmount(n: number): void {
+    this.windowMat.emissiveIntensity = 0.25 + n * 1.35;
+  }
+
   update(t: number, dt: number): void {
     this.rainbowCooldown = Math.max(0, this.rainbowCooldown - dt);
+    for (const s of this.windsocks) {
+      s.rotation.y = Math.sin(t * 1.4) * 0.25;
+      s.rotation.z = Math.sin(t * 4.2) * 0.1;
+    }
     for (const isl of this.islands) {
       const y = isl.baseY + Math.sin(t * 0.4 + isl.phase) * 1.5;
       isl.group.position.y = y;

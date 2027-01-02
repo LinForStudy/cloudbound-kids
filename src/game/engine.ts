@@ -50,6 +50,26 @@ import { HudOverlay } from '../ui/HudOverlay';
 
 const SETTINGS_KEY = 'cloudbound-kids-settings-v1';
 const CHALLENGES_KEY = 'cloudbound-kids-challenges-v1';
+const STATS_KEY = 'cloudbound-kids-stats-v1';
+
+interface StatsSave {
+  stars: number;
+  rings: number;
+}
+
+function loadStats(): StatsSave {
+  try {
+    const raw = localStorage.getItem(STATS_KEY);
+    if (!raw) return { stars: 0, rings: 0 };
+    const s = JSON.parse(raw) as Partial<StatsSave>;
+    return {
+      stars: typeof s.stars === 'number' && Number.isFinite(s.stars) ? Math.max(0, Math.floor(s.stars)) : 0,
+      rings: typeof s.rings === 'number' && Number.isFinite(s.rings) ? Math.max(0, Math.floor(s.rings)) : 0,
+    };
+  } catch {
+    return { stars: 0, rings: 0 };
+  }
+}
 
 function emptyChallengeSave(): ChallengeSave {
   return {
@@ -89,6 +109,7 @@ function loadSettings(): Settings {
     livery: LIVERIES[0].id,
     avatar: { ...DEFAULT_AVATAR },
     soundOn: true,
+    musicOn: true,
     mouseMode: 'drag',
     sensitivity: CONFIG.defaultSensitivity,
   };
@@ -116,6 +137,7 @@ function loadSettings(): Settings {
       livery: LIVERIES.some((l) => l.id === s.livery) ? (s.livery as string) : def.livery,
       avatar,
       soundOn: typeof s.soundOn === 'boolean' ? s.soundOn : def.soundOn,
+      musicOn: typeof s.musicOn === 'boolean' ? s.musicOn : def.musicOn,
       mouseMode: s.mouseMode === 'lock' ? 'lock' : 'drag',
       sensitivity: typeof s.sensitivity === 'number' ? clamp(s.sensitivity, 0.0008, 0.005) : def.sensitivity,
     };
@@ -239,6 +261,9 @@ export class GameEngine {
   constructor(private readonly container: HTMLElement) {
     this.settings = loadSettings();
     this.challengeSave = loadChallengeSave();
+    const savedStats = loadStats();
+    this.stars = savedStats.stars;
+    this.rings = savedStats.rings;
     const params = new URLSearchParams(window.location.search);
     this.captureMode = params.get('demo') === 'capture';
     this.renderer = new THREE.WebGLRenderer({
@@ -383,8 +408,12 @@ export class GameEngine {
       onStart: () => this.start(),
       onToggleView: () => this.toggleView(),
       onToggleSound: () => this.toggleSound(),
+      onToggleMusic: () => this.toggleMusic(),
       onReset: () => this.resetToSpawn(),
       onStabilize: () => this.handleAction('stabilize'),
+      onInteract: () => this.handleAction('interact'),
+      onTouchStick: (th, st) => this.input.setTouchStick(th, st),
+      onTouchLift: (lift) => this.input.setTouchLift(lift),
       onToggleMouseMode: () => this.toggleMouseMode(),
       onCycleSky: () => this.cycleSkyTheme(),
       onSelectSky: (id) => this.selectSkyTheme(id),
@@ -410,10 +439,13 @@ export class GameEngine {
     this.input.onLockChange = (locked) => this.hud.setMouseMode(this.input.mouseMode, locked);
     this.hud.setMouseMode(this.settings.mouseMode, false);
     this.hud.setSound(this.settings.soundOn);
+    this.hud.setMusic(this.settings.musicOn);
     this.hud.setSensitivity(this.settings.sensitivity);
     this.hud.setView(this.rig.mode);
     this.hud.setLandmarks(this.hintViews);
     this.audio.setMuted(!this.settings.soundOn);
+    this.audio.setMusicEnabled(this.settings.musicOn);
+    if (this.stars > 0 || this.rings > 0) this.hud.setCounts(this.stars, this.rings, 'star');
     this.applyLivery(this.currentLivery());
     this.applyAvatar(this.settings.avatar);
     this.applyCraftMode(this.settings.craftMode);
@@ -614,7 +646,7 @@ export class GameEngine {
       ctx.textAlign = 'right';
       const today = new Date().toISOString().slice(0, 10);
       ctx.font = 'bold 24px "Microsoft YaHei", "PingFang SC", sans-serif';
-      ctx.fillText(`⭐ ${this.stars}   ⭕ ${this.rings}   ${today}`, w - pad - 8, h - 24);
+      ctx.fillText(`⭐ ${this.stars}   ⭕ ${this.rings}   🏆 ${this.totalChallengeStars()}/12★   ${today}`, w - pad - 8, h - 24);
 
       const url = canvas.toDataURL('image/png');
       const a = document.createElement('a');
@@ -659,6 +691,22 @@ export class GameEngine {
     this.audio.setMuted(!this.settings.soundOn);
     this.hud.setSound(this.settings.soundOn);
     this.saveSettings();
+  }
+
+  private toggleMusic(): void {
+    this.settings.musicOn = !this.settings.musicOn;
+    this.audio.unlock();
+    this.audio.setMusicEnabled(this.settings.musicOn);
+    this.hud.setMusic(this.settings.musicOn);
+    this.saveSettings();
+  }
+
+  private saveStats(): void {
+    try {
+      localStorage.setItem(STATS_KEY, JSON.stringify({ stars: this.stars, rings: this.rings }));
+    } catch {
+      /* 隐私模式下忽略 */
+    }
   }
 
   private toggleMouseMode(): void {
@@ -940,6 +988,7 @@ export class GameEngine {
     this.pet.celebrate();
     this.vfx.spawnRing(x, y, z, 0xffe066, 7.5, 0.42, this.flight.yaw);
     this.burst(x, y, z, 28, this.palette, 10, 1.1, 2);
+    this.saveStats();
     this.hud.setCounts(this.stars, this.rings, 'star');
     if (this.stars % 10 === 0) this.hud.toast(`太棒了！已收集 ${this.stars} 颗星星 ⭐`);
   }
@@ -951,6 +1000,7 @@ export class GameEngine {
     this.pet.celebrate();
     this.vfx.spawnRing(x, y, z, 0x7ce8ff, 12, 0.55, this.flight.yaw);
     this.burst(x, y, z, kind === 'routeDone' ? 120 : 60, this.palette, 14, 1.4, 3);
+    this.saveStats();
     this.hud.setCounts(this.stars, this.rings, 'ring');
     if (kind === 'routeDone') this.hud.toast('新手航线全部完成！🏆');
     else if (kind === 'route') this.hud.toast('穿环成功！跟着金色圆环飞 ⭕');
@@ -1078,6 +1128,7 @@ export class GameEngine {
       (this.scene.fog as THREE.FogExp2).density,
     );
     this.clouds.update(p.x, p.z, t);
+    this.landmarks.setNightAmount(theme.nightAmount);
     this.landmarks.update(t, dt);
     this.landmarks.getWaterfallBottom(this.tmpVec);
     this.atmosphere.setWaterfallOrigin(this.tmpVec.x, this.tmpVec.y, this.tmpVec.z);
@@ -1145,7 +1196,7 @@ export class GameEngine {
     if (this.hudTimer >= 0.1) {
       this.hudTimer = 0;
       const speed01 = clamp(this.flight.speed / CONFIG.maxSpeed, 0, 1);
-      this.audio.updateFlight(this.started ? speed01 : 0);
+      this.audio.updateFlight(this.started ? speed01 : 0, 0.1, theme.nightAmount > 0.5);
       this.hud.setFlight(speed01, p.y - this.flight.groundY, this.flight.isStabilizing);
       if (this.challenges.isActive) this.hud.setChallengeHud(this.challenges.hudState);
     }

@@ -32,8 +32,12 @@ export interface HudCallbacks {
   onStart(): void;
   onToggleView(): void;
   onToggleSound(): void;
+  onToggleMusic(): void;
   onReset(): void;
   onStabilize(): void;
+  onInteract(): void;
+  onTouchStick(throttle: number, strafe: number): void;
+  onTouchLift(lift: number): void;
   onToggleMouseMode(): void;
   onCycleSky(): void;
   onSelectSky(id: SkyThemeId): void;
@@ -154,6 +158,7 @@ export class HudOverlay {
   private readonly modeBtns = new Map<CraftMode, HTMLButtonElement>();
   private readonly skyBtns = new Map<SkyThemeId, HTMLButtonElement>();
   private readonly qualityBtns = new Map<QualityMode, HTMLButtonElement>();
+  private readonly musicBtn: HTMLButtonElement;
   private readonly heroSection: HTMLDivElement;
   private readonly planeSection: HTMLDivElement;
   private readonly accBtns = new Map<AccessoryId, HTMLButtonElement>();
@@ -581,6 +586,14 @@ export class HudOverlay {
       qualRow.append(b);
     }
 
+    this.musicBtn = el('button', 'chip-btn music-btn', '🎵 八音盒背景音乐：开');
+    this.musicBtn.type = 'button';
+    this.noFocus(this.musicBtn);
+    this.musicBtn.addEventListener('click', () => {
+      cb.onUiClick();
+      cb.onToggleMusic();
+    });
+
     const sens = el('label', 'sens');
     sens.append(el('span', '', '🐢 鼠标灵敏度 🐇'));
     this.slider = el('input');
@@ -590,7 +603,7 @@ export class HudOverlay {
     this.slider.step = '0.0002';
     this.slider.addEventListener('input', () => cb.onSensitivity(Number(this.slider.value)));
     sens.append(this.slider);
-    this.drawer.append(this.heroSection, this.planeSection, skyLabel, skyGrid, qualLabel, qualRow, sens);
+    this.drawer.append(this.heroSection, this.planeSection, skyLabel, skyGrid, qualLabel, qualRow, this.musicBtn, sens);
     this.root.append(this.drawer);
 
     // 左下角键位提示
@@ -637,6 +650,9 @@ export class HudOverlay {
     this.lockHint = el('div', 'lock-hint hidden', '点击画面锁定鼠标 · 按 ESC 释放');
     this.root.append(this.fpsEl, this.lockHint);
 
+    // 触屏虚拟摇杆与大圆钮（仅在 iPad / 手机等触摸设备上自动显示）
+    this.buildTouchControls();
+
     // 开始界面（同时用于解锁 Web Audio）
     this.startOverlay = el('div', 'start');
     const card = el('div', 'start-card');
@@ -652,6 +668,97 @@ export class HudOverlay {
     card.append(go, el('div', 'start-tip', 'W 前进 · 鼠标拖动看方向 · 空格上升 · V 换视角'));
     this.startOverlay.append(card);
     this.root.append(this.startOverlay);
+  }
+
+  private buildTouchControls(): void {
+    const isTouch = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
+    if (!isTouch) return;
+    this.root.classList.add('touch-device');
+    const layer = el('div', 'touch-controls');
+
+    // 左侧虚拟飞行摇杆
+    const pad = el('div', 'touch-pad');
+    const knob = el('div', 'touch-knob');
+    pad.append(knob);
+    let stickId: number | null = null;
+    const maxR = 44;
+    const updateStick = (clientX: number, clientY: number) => {
+      const rect = pad.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) {
+        dx = (dx / dist) * maxR;
+        dy = (dy / dist) * maxR;
+      }
+      knob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+      this.cb.onTouchStick(-dy / maxR, dx / maxR);
+    };
+    pad.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const t = e.changedTouches[0];
+      if (!t || stickId !== null) return;
+      stickId = t.identifier;
+      updateStick(t.clientX, t.clientY);
+    }, { passive: false });
+    pad.addEventListener('touchmove', (e) => {
+      if (stickId === null) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (t.identifier === stickId) {
+          e.preventDefault();
+          e.stopPropagation();
+          updateStick(t.clientX, t.clientY);
+          break;
+        }
+      }
+    }, { passive: false });
+    const resetStick = (e: TouchEvent) => {
+      if (stickId === null) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === stickId) {
+          stickId = null;
+          knob.style.transform = 'translate(0px, 0px)';
+          this.cb.onTouchStick(0, 0);
+          break;
+        }
+      }
+    };
+    pad.addEventListener('touchend', resetStick);
+    pad.addEventListener('touchcancel', resetStick);
+
+    // 右侧升降与泡泡按钮
+    const right = el('div', 'touch-actions');
+    const holdBtn = (label: string, lift: number) => {
+      const b = el('button', 'touch-btn', label);
+      b.type = 'button';
+      b.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.cb.onTouchLift(lift);
+      }, { passive: false });
+      const end = (e: TouchEvent) => {
+        e.stopPropagation();
+        this.cb.onTouchLift(0);
+      };
+      b.addEventListener('touchend', end);
+      b.addEventListener('touchcancel', end);
+      return b;
+    };
+    const bubbleBtn = el('button', 'touch-btn bubble', '🫧');
+    bubbleBtn.type = 'button';
+    bubbleBtn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.cb.onInteract();
+    }, { passive: false });
+
+    right.append(holdBtn('⬆️', 1), bubbleBtn, holdBtn('⬇️', -1));
+    layer.append(pad, right);
+    this.root.append(layer);
   }
 
   private noFocus(b: HTMLButtonElement): void {
@@ -800,6 +907,11 @@ export class HudOverlay {
   setSound(on: boolean): void {
     this.soundBtn.icon.textContent = on ? '🔊' : '🔇';
     this.soundBtn.label.textContent = on ? '声音开' : '声音关';
+  }
+
+  setMusic(on: boolean): void {
+    this.musicBtn.textContent = on ? '🎵 八音盒背景音乐：开' : '🔇 八音盒背景音乐：关';
+    this.musicBtn.classList.toggle('active', on);
   }
 
   setMouseMode(mode: MouseMode, locked: boolean): void {

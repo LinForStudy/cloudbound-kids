@@ -12,6 +12,22 @@ export class AudioManager {
   private windSource: AudioBufferSourceNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
+  private musicEnabled = true;
+  private bgmTimer = 0;
+  private bgmStep = 0;
+
+  // 吉卜力风温柔五声音阶八音盒循环（Hz，0 = 柔和留白）
+  private readonly melody = [
+    523.25, 659.25, 783.99, 0,
+    880.0, 783.99, 659.25, 587.33,
+    523.25, 587.33, 659.25, 783.99,
+    1046.5, 880.0, 783.99, 0,
+    659.25, 783.99, 880.0, 1046.5,
+    880.0, 783.99, 659.25, 0,
+    587.33, 659.25, 783.99, 587.33,
+    523.25, 0, 0, 0,
+  ];
+  private readonly bass = [261.63, 220.0, 174.61, 196.0];
 
   /** 必须在用户手势中调用（点击“开始飞行”） */
   unlock(): void {
@@ -74,8 +90,12 @@ export class AudioManager {
     if (this.ctx && this.master) this.master.gain.setTargetAtTime(m ? 0 : 0.8, this.ctx.currentTime, 0.05);
   }
 
-  /** 建议 ~10Hz 调用 */
-  updateFlight(speed01: number): void {
+  setMusicEnabled(on: boolean): void {
+    this.musicEnabled = on;
+  }
+
+  /** 建议 ~10Hz 调用；同步风声与温柔八音盒氛围旋律 */
+  updateFlight(speed01: number, dt = 0.1, nightMode = false): void {
     const ctx = this.ctx;
     if (!ctx || !this.windFilter || !this.windGain || !this.humOsc || !this.humGain) return;
     const t = ctx.currentTime;
@@ -83,6 +103,26 @@ export class AudioManager {
     this.windGain.gain.setTargetAtTime(0.03 + speed01 * 0.15, t, 0.3);
     this.humOsc.frequency.setTargetAtTime(70 + speed01 * 55, t, 0.3);
     this.humGain.gain.setTargetAtTime(0.014 + speed01 * 0.03, t, 0.3);
+
+    if (this.musicEnabled && !this.muted && ctx.state === 'running') {
+      this.bgmTimer += dt;
+      const stepSec = nightMode ? 0.68 : 0.56;
+      if (this.bgmTimer >= stepSec) {
+        this.bgmTimer -= stepSec;
+        const step = this.bgmStep % this.melody.length;
+        const note = this.melody[step];
+        if (note > 0) {
+          const pitch = nightMode ? note * 0.5 : note;
+          this.tone(pitch, t + 0.02, 0.95, 'sine', 0.036);
+          this.tone(pitch * 2, t + 0.02, 0.35, 'triangle', 0.011);
+        }
+        if (step % 8 === 0) {
+          const root = this.bass[(step / 8) % this.bass.length];
+          this.tone(root, t + 0.02, 2.2, 'sine', 0.028);
+        }
+        this.bgmStep++;
+      }
+    }
   }
 
   private tone(freq: number, when: number, dur: number, type: Wave, vol: number, glideTo?: number): void {

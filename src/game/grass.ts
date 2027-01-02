@@ -1,10 +1,10 @@
 // 近景随风摇曳 3D 卡通草海（吉卜力风）：固定 2600 簇 InstancedMesh，随玩家移动无感滚动复用，零帧内分配。
 import * as THREE from 'three';
 import { CONFIG } from './types';
-import { getTerrainHeight, hash2 } from './noise';
+import { SITES, getTerrainHeight, hash2 } from './noise';
 
-const GRID_SIDE = 50; // 50x50 = 2500 簇草丛
-const CELL_SIZE = 3.2; // 覆盖玩家周围 160m x 160m 范围
+const GRID_SIDE = 42; // 42x42 = 1764 簇草丛（更饱满叶宽 + 更高低空帧率）
+const CELL_SIZE = 3.5; // 覆盖玩家周围 147m x 147m 范围
 const HALF_SPAN = (GRID_SIDE * CELL_SIZE) * 0.5;
 const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
 
@@ -73,8 +73,8 @@ function createTuftGeometry(): THREE.BufferGeometry {
     const a = (b / blades) * Math.PI + b * 0.15;
     const ca = Math.cos(a);
     const sa = Math.sin(a);
-    const w = 0.24;
-    const h = 1.05 + (b % 2) * 0.3;
+    const w = 0.28;
+    const h = 1.15 + (b % 2) * 0.34;
     const lean = 0.18;
     const ox = (b - 1) * 0.18;
     const oz = ((b % 2) - 0.5) * 0.16;
@@ -194,8 +194,10 @@ export class GrassField {
         const wx = startX + ix * CELL_SIZE + jx;
         const wz = startZ + iz * CELL_SIZE + jz;
         const ground = getTerrainHeight(wx, wz);
-        // 只在翠绿草坡与缓坡生长（排除水面、沙滩、陡崖与雪顶）
-        if (ground < 3.6 || ground > 29) {
+        // 只在翠绿草坡与缓坡生长（排除水面、沙滩、陡崖、雪顶及出发台木栈道）
+        const dSpawnX = wx - SITES.spawn.x;
+        const dSpawnZ = wz - SITES.spawn.z;
+        if (ground < 3.6 || ground > 29 || dSpawnX * dSpawnX + dSpawnZ * dSpawnZ < 12 * 12) {
           this.mesh.setMatrixAt(idx++, HIDDEN);
           continue;
         }

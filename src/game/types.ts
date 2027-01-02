@@ -361,6 +361,7 @@ export interface Settings {
   livery: string;
   avatar: AvatarConfig;
   soundOn: boolean;
+  musicOn: boolean;
   mouseMode: MouseMode;
   sensitivity: number;
 }

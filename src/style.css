@@ -986,6 +986,76 @@ kbd {
   filter: grayscale(0.35);
 }
 
+.music-btn {
+  width: 100%;
+  margin-top: 8px;
+}
+
+/* —— iPad / 手机触屏操控 —— */
+.hud.touch-device .keys {
+  display: none !important;
+}
+
+.touch-controls {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.touch-pad {
+  position: absolute;
+  left: 24px;
+  bottom: 26px;
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.36);
+  border: 3px solid rgba(255, 255, 255, 0.72);
+  box-shadow: var(--shadow);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.touch-knob {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 4px 12px rgba(35, 57, 91, 0.25);
+  transition: transform 0.04s linear;
+}
+
+.touch-actions {
+  position: absolute;
+  right: 22px;
+  bottom: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.touch-btn {
+  width: 62px;
+  height: 62px;
+  border: 3px solid rgba(255, 255, 255, 0.8);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: var(--shadow);
+  font-size: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.touch-btn.bubble {
+  background: rgba(255, 243, 196, 0.88);
+}
+
 @media (max-width: 900px) {
   .keys {
     display: none;

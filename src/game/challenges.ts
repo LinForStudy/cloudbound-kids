@@ -258,9 +258,9 @@ export class ChallengeManager {
     swirlGeo.rotateX(Math.PI / 2);
     const colMat = this.mat(
       new THREE.MeshBasicMaterial({
-        color: 0x8ef7e5,
+        color: 0x7ef2df,
         transparent: true,
-        opacity: 0.16,
+        opacity: 0.11,
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         depthWrite: false,
@@ -268,9 +268,9 @@ export class ChallengeManager {
     );
     const swirlMat = this.mat(
       new THREE.MeshBasicMaterial({
-        color: 0xd8fff7,
+        color: 0xb8fff3,
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.38,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }),

@@ -18,6 +18,12 @@ export class InputController {
   private dragging = false;
   private mode: MouseMode = 'drag';
   private locked = false;
+  private touchThrottle = 0;
+  private touchStrafe = 0;
+  private touchLift = 0;
+  private lookTouchId: number | null = null;
+  private lastTouchX = 0;
+  private lastTouchY = 0;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     window.addEventListener('keydown', this.handleKeyDown);
@@ -27,7 +33,20 @@ export class InputController {
     window.addEventListener('mouseup', this.handleMouseUp);
     canvas.addEventListener('mousedown', this.handleMouseDown);
     canvas.addEventListener('contextmenu', this.handleContextMenu);
+    canvas.addEventListener('touchstart', this.handleTouchStart, { passive: false });
+    canvas.addEventListener('touchmove', this.handleTouchMove, { passive: false });
+    canvas.addEventListener('touchend', this.handleTouchEnd);
+    canvas.addEventListener('touchcancel', this.handleTouchEnd);
     document.addEventListener('pointerlockchange', this.handleLockChange);
+  }
+
+  setTouchStick(throttle: number, strafe: number): void {
+    this.touchThrottle = clamp(throttle, -1, 1);
+    this.touchStrafe = clamp(strafe, -1, 1);
+  }
+
+  setTouchLift(lift: number): void {
+    this.touchLift = clamp(lift, -1, 1);
   }
 
   get mouseMode(): MouseMode {
@@ -50,9 +69,12 @@ export class InputController {
       out.throttle = out.strafe = out.lift = 0;
       return;
     }
-    out.throttle = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
-    out.strafe = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
-    out.lift = (k.has('Space') ? 1 : 0) - (k.has('ShiftLeft') || k.has('ShiftRight') || k.has('KeyC') ? 1 : 0);
+    const kbThrottle = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
+    const kbStrafe = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+    const kbLift = (k.has('Space') ? 1 : 0) - (k.has('ShiftLeft') || k.has('ShiftRight') || k.has('KeyC') ? 1 : 0);
+    out.throttle = clamp(kbThrottle + this.touchThrottle, -1, 1);
+    out.strafe = clamp(kbStrafe + this.touchStrafe, -1, 1);
+    out.lift = clamp(kbLift + this.touchLift, -1, 1);
   }
 
   consumeLook(out: LookDelta): void {
@@ -93,6 +115,46 @@ export class InputController {
   private handleBlur = (): void => {
     this.keys.clear();
     this.dragging = false;
+    this.touchThrottle = 0;
+    this.touchStrafe = 0;
+    this.touchLift = 0;
+    this.lookTouchId = null;
+  };
+
+  private handleTouchStart = (e: TouchEvent): void => {
+    if (!this.enabled || this.lookTouchId !== null) return;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    this.lookTouchId = t.identifier;
+    this.lastTouchX = t.clientX;
+    this.lastTouchY = t.clientY;
+  };
+
+  private handleTouchMove = (e: TouchEvent): void => {
+    if (this.lookTouchId === null) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier === this.lookTouchId) {
+        e.preventDefault();
+        const dx = (t.clientX - this.lastTouchX) * 1.35;
+        const dy = (t.clientY - this.lastTouchY) * 1.35;
+        this.lastTouchX = t.clientX;
+        this.lastTouchY = t.clientY;
+        this.lookDX += clamp(dx, -MAX_MOUSE_STEP, MAX_MOUSE_STEP);
+        this.lookDY += clamp(dy, -MAX_MOUSE_STEP, MAX_MOUSE_STEP);
+        break;
+      }
+    }
+  };
+
+  private handleTouchEnd = (e: TouchEvent): void => {
+    if (this.lookTouchId === null) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === this.lookTouchId) {
+        this.lookTouchId = null;
+        break;
+      }
+    }
   };
 
   private handleMouseDown = (e: MouseEvent): void => {
@@ -134,6 +196,10 @@ export class InputController {
     window.removeEventListener('mouseup', this.handleMouseUp);
     this.canvas.removeEventListener('mousedown', this.handleMouseDown);
     this.canvas.removeEventListener('contextmenu', this.handleContextMenu);
+    this.canvas.removeEventListener('touchstart', this.handleTouchStart);
+    this.canvas.removeEventListener('touchmove', this.handleTouchMove);
+    this.canvas.removeEventListener('touchend', this.handleTouchEnd);
+    this.canvas.removeEventListener('touchcancel', this.handleTouchEnd);
     document.removeEventListener('pointerlockchange', this.handleLockChange);
     if (this.locked) document.exitPointerLock();
   }
